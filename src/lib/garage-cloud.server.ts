@@ -1,0 +1,533 @@
+import { createHash } from "node:crypto";
+import { getSessionUser } from "@/lib/auth/verify.server";
+import { SEED_SHOP } from "@/lib/seed";
+import {
+  ensureGarageBucket,
+  storageCreate,
+  storageDownload,
+  storageList,
+  storageRemove,
+  storageStamp,
+  storageUpload,
+} from "@/lib/object-storage.server";
+import type { BlacklistEntry, Customer, Job, ShopInfo } from "@/lib/types";
+import { emptyShop } from "@/lib/types";
+
+export type GarageBlob = {
+  v: 1;
+  ownerKey: string;
+  shop: ShopInfo;
+  customers: Customer[];
+  jobs: Job[];
+  blacklist: BlacklistEntry[];
+  savedAt: string;
+};
+
+export type BackupSummary = {
+  id: string;
+  savedAt: string;
+  jobCount: number;
+  customerCount: number;
+};
+
+export type ShopOwner = {
+  ownerKey: string;
+  userId: string;
+  email: string | null;
+};
+
+const MAX_BACKUPS = 8;
+const writeChains = new Map<string, Promise<unknown>>();
+
+function serializeWrite<T>(ownerKey: string, work: () => Promise<T>): Promise<T> {
+  const run = (writeChains.get(ownerKey) ?? Promise.resolve())
+    .catch(() => undefined)
+    .then(work);
+  writeChains.set(ownerKey, run);
+  return run;
+}
+
+const LOCK_MS = 45_000;
+
+function lockPath(ownerKey: string): string {
+  return `${shopFolder(ownerKey)}/garage.lock`;
+}
+
+async function withShopLock<T>(ownerKey: string, work: () => Promise<T>): Promise<T> {
+  const path = lockPath(ownerKey);
+  const token = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  let held = false;
+  for (let attempt = 0; attempt < 25 && !held; attempt += 1) {
+    try {
+      await storageCreate(path, token, "text/plain");
+      held = true;
+    } catch {
+      const current = (await storageDownload(path).catch(() => null))?.trim() || "";
+      const started = Number(current.split("-")[0]);
+      if (!current || (Number.isFinite(started) && Date.now() - started > LOCK_MS)) {
+        await storageRemove(path).catch(() => undefined);
+        continue;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 160 + attempt * 40));
+    }
+  }
+  if (!held) throw new Error("มีเครื่องอื่นกำลังบันทึกอยู่ ลองอีกครั้ง");
+  try {
+    return await work();
+  } finally {
+    const current = (await storageDownload(path).catch(() => null))?.trim() || "";
+    if (current === token) await storageRemove(path).catch(() => undefined);
+  }
+}
+
+function pathSafe(value: string): string {
+  const trimmed = value.trim().toLowerCase();
+  const safe = trimmed.replace(/[^a-z0-9._-]+/g, "_").replace(/^_+|_+$/g, "");
+  return (safe || "shop").slice(0, 120);
+}
+
+export function shopFolder(ownerKey: string): string {
+  return `shops/${pathSafe(ownerKey)}`;
+}
+
+export function garageObjectPath(ownerKey: string): string {
+  return `${shopFolder(ownerKey)}/garage.json`;
+}
+
+export function garageRevPath(ownerKey: string): string {
+  return `${shopFolder(ownerKey)}/garage.rev`;
+}
+
+export function aliasObjectPath(userId: string): string {
+  return `aliases/${pathSafe(`user:${userId}`)}.txt`;
+}
+
+function backupIndexPath(ownerKey: string): string {
+  return `shops/${pathSafe(ownerKey)}/backups.json`;
+}
+
+function backupObjectPath(ownerKey: string, id: string): string {
+  const safeId = pathSafe(id) || "backup";
+  return `shops/${pathSafe(ownerKey)}/backups/${safeId}.json`;
+}
+
+function mediaObjectPath(ownerKey: string, id: string): string {
+  return `shops/${pathSafe(ownerKey)}/media/${pathSafe(id)}.txt`;
+}
+
+function mediaId(value: string): string {
+  return createHash("sha256").update(value).digest("hex").slice(0, 20);
+}
+
+export async function writeMedia(owner: ShopOwner, dataUrl: string): Promise<string> {
+  if (!dataUrl.startsWith("data:image/") || dataUrl.length < 80 || dataUrl.length > 1_600_000) {
+    throw new Error("รูปไม่พร้อมอัปขึ้นที่เก็บกลาง");
+  }
+  const id = mediaId(dataUrl);
+  await storageUpload(mediaObjectPath(owner.ownerKey, id), dataUrl, "text/plain");
+  return `media:${id}`;
+}
+
+function blobWeight(blob: GarageBlob): number {
+  return blob.jobs.length * 1000 + blob.customers.length;
+}
+
+function takeMedia(value: string, files: Map<string, string>): string {
+  if (!value.startsWith("data:") || value.length < 80) return value;
+  if (value.startsWith("data:image/") && value.length > 1_200_000) return "";
+  const id = mediaId(value);
+  if (!files.has(id)) files.set(id, value);
+  return `media:${id}`;
+}
+
+function photoRef(value: string, files: Map<string, string>): string {
+  if (!value) return "";
+  if (value.startsWith("data:image/")) {
+    const next = takeMedia(value, files);
+    return next.startsWith("media:") ? next : "";
+  }
+  if (value.startsWith("data:")) return "";
+  return value;
+}
+
+function photoRefs(list: string[] | undefined, files: Map<string, string>): string[] {
+  const out: string[] = [];
+  for (const value of list ?? []) {
+    const next = photoRef(value, files);
+    if (next && !out.includes(next)) out.push(next);
+  }
+  return out.slice(0, 2000);
+}
+
+function externalizeBlob(blob: GarageBlob): { blob: GarageBlob; files: Map<string, string> } {
+  const files = new Map<string, string>();
+  const jobs = blob.jobs.map((job) => ({
+    ...job,
+    damages: (job.damages ?? []).map((damage) => ({
+      ...damage,
+      photos: photoRefs(damage.photos, files),
+    })),
+    album: photoRefs(job.album, files),
+    afterAlbum: photoRefs(job.afterAlbum, files),
+    partsAlbum: photoRefs(job.partsAlbum, files),
+    claims: (job.claims ?? []).map((claim) => ({
+      ...claim,
+      album: photoRefs(claim.album, files),
+    })),
+    docs: (job.docs ?? []).map((doc) => ({
+      ...doc,
+      dataUrl: doc.dataUrl?.startsWith("data:") ? takeMedia(doc.dataUrl, files) : doc.dataUrl,
+    })),
+  }));
+  return { blob: { ...blob, jobs }, files };
+}
+
+export async function ownerFromAuth(context: {
+  userId: string;
+  bearerToken?: string;
+}): Promise<ShopOwner> {
+  let session = context.bearerToken ? await getSessionUser(context.bearerToken) : null;
+  if (!session) session = await getSessionUser();
+  let email = session?.email?.trim().toLowerCase() || null;
+  const userId = session?.id || context.userId;
+  if (!email && userId) {
+    try {
+      const { getSql } = await import("@/lib/db");
+      const sql = await getSql();
+      const rows = await sql<{ email: string }>`select email from "user" where id = ${userId} limit 1`;
+      email = rows[0]?.email?.trim().toLowerCase() || null;
+    } catch {
+      email = null;
+    }
+  }
+  const ownerKey = email && email.includes("@") ? `email:${email}` : `user:${userId}`;
+  return { ownerKey, userId, email };
+}
+
+function backupId(): string {
+  return `b-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+export function emptyGarageBlob(ownerKey: string): GarageBlob {
+  return {
+    v: 1,
+    ownerKey,
+    shop: emptyShop({ name: SEED_SHOP.name }),
+    customers: [],
+    jobs: [],
+    blacklist: [],
+    savedAt: new Date().toISOString(),
+  };
+}
+
+function parseBlob(raw: string, fallbackKey: string): GarageBlob | null {
+  try {
+    const parsed = JSON.parse(raw) as Partial<GarageBlob>;
+    if (!parsed || typeof parsed !== "object") return null;
+    const shop = emptyShop(parsed.shop ?? {});
+    const customers = Array.isArray(parsed.customers) ? parsed.customers : [];
+    const jobs = Array.isArray(parsed.jobs) ? parsed.jobs : [];
+    const blacklist = Array.isArray(parsed.blacklist) ? parsed.blacklist : [];
+    return {
+      v: 1,
+      ownerKey: typeof parsed.ownerKey === "string" ? parsed.ownerKey : fallbackKey,
+      shop,
+      customers,
+      jobs,
+      blacklist,
+      savedAt: typeof parsed.savedAt === "string" ? parsed.savedAt : new Date().toISOString(),
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function readBlobAt(path: string, ownerKey: string): Promise<GarageBlob | null> {
+  const raw = await storageDownload(path);
+  if (!raw) return null;
+  return parseBlob(raw, ownerKey);
+}
+
+export async function loadGarageBlob(owner: ShopOwner, fresh = false): Promise<GarageBlob | null> {
+  if (!fresh) {
+    const cached = blobCache.get(owner.ownerKey);
+    if (cached && Date.now() - cached.at < BLOB_CACHE_MS) return cached.blob;
+  }
+  const blob = await loadGarageBlobFresh(owner);
+  rememberBlob(owner.ownerKey, blob);
+  return blob;
+}
+
+async function loadGarageBlobFresh(owner: ShopOwner): Promise<GarageBlob | null> {
+  await ensureGarageBucket();
+  const keys: string[] = [];
+  const add = (key: string | null | undefined) => {
+    const next = key?.trim();
+    if (next && !keys.includes(next)) keys.push(next);
+  };
+  add(owner.ownerKey);
+  const primary = await readBlobAt(garageObjectPath(owner.ownerKey), owner.ownerKey);
+  if (primary && (primary.jobs.length > 0 || primary.customers.length > 0)) {
+    return { ...primary, ownerKey: owner.ownerKey };
+  }
+  if (owner.email) add(`email:${owner.email}`);
+  add(`user:${owner.userId}`);
+  const aliasRaw = await storageDownload(aliasObjectPath(owner.userId));
+  add(aliasRaw?.trim());
+
+  let best: GarageBlob | null = null;
+  let bestWeight = -1;
+  for (const key of keys) {
+    const blob = await readBlobAt(garageObjectPath(key), key);
+    if (!blob) continue;
+    const weight = blobWeight(blob);
+    if (weight > bestWeight) {
+      best = blob;
+      bestWeight = weight;
+    }
+  }
+  if (!best) return null;
+  return { ...best, ownerKey: owner.ownerKey };
+}
+
+const legacyMediaKeys = new Map<string, string[]>();
+const blobCache = new Map<string, { at: number; blob: GarageBlob | null }>();
+const BLOB_CACHE_MS = 3000;
+
+function rememberBlob(ownerKey: string, blob: GarageBlob | null) {
+  blobCache.set(ownerKey, { at: Date.now(), blob });
+}
+
+function forgetBlob(ownerKey: string) {
+  blobCache.delete(ownerKey);
+}
+
+export async function readGarageRev(owner: ShopOwner): Promise<string> {
+  const raw = await storageDownload(garageRevPath(owner.ownerKey));
+  return raw?.trim() || "";
+}
+
+export async function ensureGarageRev(owner: ShopOwner, savedAt: string): Promise<void> {
+  const stamp = savedAt.trim();
+  if (!stamp) return;
+  try {
+    const current = await readGarageRev(owner);
+    if (current === stamp) return;
+    await storageUpload(garageRevPath(owner.ownerKey), stamp, "text/plain");
+  } catch (err) {
+    console.error("garage rev", err);
+  }
+}
+
+async function legacyKeysFor(owner: ShopOwner): Promise<string[]> {
+  const known = legacyMediaKeys.get(owner.ownerKey);
+  if (known) return known;
+  const candidates: string[] = [];
+  const add = (key?: string | null) => {
+    const next = key?.trim();
+    if (next && next !== owner.ownerKey && !candidates.includes(next)) candidates.push(next);
+  };
+  if (owner.email) add(`email:${owner.email}`);
+  add(`user:${owner.userId}`);
+  const aliasRaw = await storageDownload(aliasObjectPath(owner.userId));
+  add(aliasRaw);
+  const found: string[] = [];
+  for (const key of candidates) {
+    const names = await storageList(`shops/${pathSafe(key)}/media`, 1).catch(() => []);
+    if (names.length > 0) found.push(key);
+  }
+  legacyMediaKeys.set(owner.ownerKey, found);
+  return found;
+}
+
+export async function readMedia(owner: ShopOwner, id: string): Promise<string | null> {
+  const own = await storageDownload(mediaObjectPath(owner.ownerKey, id));
+  if (own) return own;
+  for (const key of await legacyKeysFor(owner)) {
+    const raw = await storageDownload(mediaObjectPath(key, id));
+    if (raw) return raw;
+  }
+  return null;
+}
+
+async function readBackupIndex(owner: ShopOwner): Promise<BackupSummary[]> {
+  const raw = await storageDownload(backupIndexPath(owner.ownerKey));
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw) as { backups?: BackupSummary[] };
+    if (!Array.isArray(parsed?.backups)) return [];
+    return parsed.backups.filter((b) => b && typeof b.id === "string" && typeof b.savedAt === "string");
+  } catch {
+    return [];
+  }
+}
+
+async function writeBackupIndex(owner: ShopOwner, backups: BackupSummary[]): Promise<void> {
+  await storageUpload(backupIndexPath(owner.ownerKey), JSON.stringify({ backups }));
+}
+
+async function snapshotBlob(owner: ShopOwner, blob: GarageBlob): Promise<BackupSummary> {
+  const id = backupId();
+  const at = new Date().toISOString();
+  const summary: BackupSummary = {
+    id,
+    savedAt: at,
+    jobCount: blob.jobs.length,
+    customerCount: blob.customers.length,
+  };
+  await storageUpload(backupObjectPath(owner.ownerKey, id), JSON.stringify({ ...blob, savedAt: at }));
+  const prev = await readBackupIndex(owner);
+  const next = [summary, ...prev.filter((b) => b.id !== id)].slice(0, MAX_BACKUPS);
+  const dropped = prev.filter((b) => !next.some((x) => x.id === b.id));
+  for (const old of dropped) {
+    await storageRemove(backupObjectPath(owner.ownerKey, old.id)).catch(() => undefined);
+  }
+  await writeBackupIndex(owner, next);
+  return summary;
+}
+
+const snapshotDay = new Map<string, string>();
+
+async function maybeDailySnapshot(owner: ShopOwner, blob: GarageBlob): Promise<void> {
+  if (blob.jobs.length === 0 && blob.customers.length === 0) return;
+  const day = new Date().toISOString().slice(0, 10);
+  if (snapshotDay.get(owner.ownerKey) === day) return;
+  const list = await readBackupIndex(owner);
+  if (list.some((b) => b.savedAt.slice(0, 10) === day)) {
+    snapshotDay.set(owner.ownerKey, day);
+    return;
+  }
+  await snapshotBlob(owner, blob);
+  snapshotDay.set(owner.ownerKey, day);
+}
+
+export async function listGarageBackups(owner: ShopOwner): Promise<BackupSummary[]> {
+  await ensureGarageBucket();
+  return readBackupIndex(owner);
+}
+
+export async function createGarageBackup(owner: ShopOwner): Promise<BackupSummary[]> {
+  return serializeWrite(owner.ownerKey, async () => {
+    const current = (await loadGarageBlob(owner)) ?? emptyGarageBlob(owner.ownerKey);
+    await snapshotBlob(owner, current);
+    return readBackupIndex(owner);
+  });
+}
+
+export async function loadGarageBackup(owner: ShopOwner, id: string): Promise<GarageBlob> {
+  await ensureGarageBucket();
+  const raw = await storageDownload(backupObjectPath(owner.ownerKey, id));
+  const parsed = raw ? parseBlob(raw, owner.ownerKey) : null;
+  if (!parsed) throw new Error("ไม่พบชุดสำรองนี้");
+  return parsed;
+}
+
+export async function restoreGarageBackup(owner: ShopOwner, id: string): Promise<GarageBlob> {
+  return serializeWrite(owner.ownerKey, async () => {
+    const parsed = await loadGarageBackup(owner, id);
+    const current = await loadGarageBlob(owner);
+    if (current && (current.jobs.length > 0 || current.customers.length > 0)) {
+      await snapshotBlob(owner, current);
+    }
+    return writeBlob(owner, parsed, "never", true);
+  });
+}
+
+export async function saveGarageBlob(owner: ShopOwner, blob: GarageBlob): Promise<void> {
+  await serializeWrite(owner.ownerKey, async () => {
+    await withShopLock(owner.ownerKey, async () => {
+      await writeBlob(owner, blob, "auto");
+    });
+  });
+}
+
+export async function replaceGarageBlob(owner: ShopOwner, blob: GarageBlob): Promise<void> {
+  await serializeWrite(owner.ownerKey, async () => {
+    await withShopLock(owner.ownerKey, async () => {
+      const current = await loadGarageBlob(owner);
+      if (current && (current.jobs.length > 0 || current.customers.length > 0)) {
+        await snapshotBlob(owner, current);
+      }
+      await writeBlob(owner, blob, "never", true);
+    });
+  });
+}
+
+async function writeBlob(
+  owner: ShopOwner,
+  blob: GarageBlob,
+  backup: "auto" | "never",
+  allowShrink = false,
+  known?: GarageBlob | null,
+  expectedEtag?: string | null,
+): Promise<GarageBlob> {
+  await ensureGarageBucket();
+  try {
+    const { stampSystemVersion } = await import("@/lib/dev.server");
+    await stampSystemVersion(owner);
+  } catch {
+    /* เซฟงานสำคัญกว่าการประทับเวอร์ชัน */
+  }
+  const extracted = externalizeBlob(blob);
+  for (const [id, body] of extracted.files) {
+    await storageUpload(mediaObjectPath(owner.ownerKey, id), body, "text/plain");
+  }
+  const path = garageObjectPath(owner.ownerKey);
+  if (expectedEtag !== undefined) {
+    const stamp = await storageStamp(path).catch(() => null);
+    const live = stamp?.etag || "";
+    if (live !== (expectedEtag || "")) throw new Error("CONFLICT");
+  }
+  const existing = known !== undefined ? known : await readBlobAt(path, owner.ownerKey);
+  if (
+    !allowShrink &&
+    existing &&
+    existing.jobs.length + existing.customers.length > 0 &&
+    extracted.blob.jobs.length + extracted.blob.customers.length === 0
+  ) {
+    throw new Error("ไม่เขียนทับข้อมูลอู่ด้วยชุดว่าง");
+  }
+  const next: GarageBlob = {
+    ...extracted.blob,
+    v: 1,
+    ownerKey: owner.ownerKey,
+    shop: emptyShop(extracted.blob.shop),
+    savedAt: new Date().toISOString(),
+  };
+  await storageUpload(path, JSON.stringify(next));
+  await storageUpload(aliasObjectPath(owner.userId), owner.ownerKey, "text/plain");
+  try {
+    await storageUpload(garageRevPath(owner.ownerKey), next.savedAt, "text/plain");
+  } catch (err) {
+    console.error("garage rev", err);
+  }
+  forgetBlob(owner.ownerKey);
+  if (backup === "auto") await maybeDailySnapshot(owner, next);
+  return next;
+}
+
+export async function patchGarageBlob(
+  owner: ShopOwner,
+  patch: (current: GarageBlob) => GarageBlob | Promise<GarageBlob>,
+): Promise<GarageBlob> {
+  return serializeWrite(owner.ownerKey, async () => {
+    return withShopLock(owner.ownerKey, async () => {
+      let last: unknown = null;
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        forgetBlob(owner.ownerKey);
+        const path = garageObjectPath(owner.ownerKey);
+        const stamp = await storageStamp(path).catch(() => null);
+        const expectedEtag = stamp ? stamp.etag : undefined;
+        const current = (await loadGarageBlob(owner, true)) ?? emptyGarageBlob(owner.ownerKey);
+        const next = await patch(current);
+        try {
+          return await writeBlob(owner, next, "auto", false, current, expectedEtag);
+        } catch (err) {
+          last = err;
+          if (!(err instanceof Error) || err.message !== "CONFLICT" || attempt === 2) throw err;
+        }
+      }
+      throw last instanceof Error ? last : new Error("บันทึกใบงานไม่สำเร็จ");
+    });
+  });
+}
