@@ -147,6 +147,10 @@ async function createPgliteSql(): Promise<Sql> {
       },
     });
     await pg.waitReady;
+    const mem = process.memoryUsage();
+    console.log(
+      `[db] PGlite ready rss=${Math.round(mem.rss / 1024 / 1024)}Mi heap=${Math.round(mem.heapUsed / 1024 / 1024)}Mi`,
+    );
     await pg.exec(
       "create table if not exists _migrations (name text primary key, applied_at timestamptz not null default now())",
     );
