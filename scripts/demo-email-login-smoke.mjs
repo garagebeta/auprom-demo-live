@@ -21,9 +21,19 @@ try {
   // 1) sign up
   let ctx = await browser.newContext({ locale: "th-TH" });
   let page = await ctx.newPage();
-  await page.goto(`${base}/login`, { waitUntil: "networkidle", timeout: 120_000 });
-  await page.getByRole("button", { name: "ยังไม่มีบัญชี — สมัครให้อู่" }).click();
-  await page.getByPlaceholder("อู่พร้อม").fill("อู่ทดสอบสังเคราะห์");
+  await page.goto(`${base}/login`, { waitUntil: "domcontentloaded", timeout: 120_000 });
+  const toggle = page.getByRole("button", { name: /ยังไม่มีบัญชี/ });
+  await toggle.waitFor({ state: "visible", timeout: 90_000 });
+  await page.waitForTimeout(1500);
+  await toggle.click();
+  const nameField = page.getByPlaceholder("อู่พร้อม");
+  try {
+    await nameField.waitFor({ state: "visible", timeout: 10_000 });
+  } catch {
+    await toggle.click();
+    await nameField.waitFor({ state: "visible", timeout: 20_000 });
+  }
+  await nameField.fill("อู่ทดสอบสังเคราะห์");
   await page.getByPlaceholder("garage@email.com").fill(email);
   await page.getByRole("button", { name: "ส่ง OTP ให้ Developer" }).click();
   const toast = page.getByText(/รหัสทดสอบ \(เดโม\): \d{6}/);
@@ -52,7 +62,9 @@ try {
   // 2) fresh browser: sign in
   ctx = await browser.newContext({ locale: "th-TH" });
   page = await ctx.newPage();
-  await page.goto(`${base}/login`, { waitUntil: "networkidle", timeout: 120_000 });
+  await page.goto(`${base}/login`, { waitUntil: "domcontentloaded", timeout: 120_000 });
+  await page.getByPlaceholder("garage@email.com").waitFor({ state: "visible", timeout: 90_000 });
+  await page.waitForTimeout(1000);
   await page.getByPlaceholder("garage@email.com").fill(email);
   await page.getByPlaceholder("อย่างน้อย 8 ตัว").fill(password);
   await page.getByRole("button", { name: "เข้าสู่ระบบด้วยอีเมล" }).click();
@@ -70,7 +82,9 @@ try {
   // 3) wrong password is refused
   const ctx3 = await browser.newContext();
   const p3 = await ctx3.newPage();
-  await p3.goto(`${base}/login`, { waitUntil: "networkidle" });
+  await p3.goto(`${base}/login`, { waitUntil: "domcontentloaded", timeout: 120_000 });
+  await p3.getByPlaceholder("garage@email.com").waitFor({ state: "visible", timeout: 90_000 });
+  await p3.waitForTimeout(1000);
   await p3.getByPlaceholder("garage@email.com").fill(email);
   await p3.getByPlaceholder("อย่างน้อย 8 ตัว").fill("wrong-password-123");
   await p3.getByRole("button", { name: "เข้าสู่ระบบด้วยอีเมล" }).click();

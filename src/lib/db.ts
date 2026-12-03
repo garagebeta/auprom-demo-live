@@ -7,10 +7,8 @@ export type DbSource = "neon" | "pglite";
 
 // An empty/whitespace DATABASE_URL (an easy misconfig in deploy UIs) must mean
 // "unset" — otherwise production would silently run on the PGLite fallback.
-const rawDatabaseUrl =
-  typeof process !== "undefined" ? process.env.DATABASE_URL : undefined;
-const databaseUrl =
-  rawDatabaseUrl && rawDatabaseUrl.trim() ? rawDatabaseUrl : undefined;
+const rawDatabaseUrl = typeof process !== "undefined" ? process.env.DATABASE_URL : undefined;
+const databaseUrl = rawDatabaseUrl && rawDatabaseUrl.trim() ? rawDatabaseUrl : undefined;
 
 /**
  * Active backend: real **Neon** when `DATABASE_URL` is set (deployed / configured
@@ -29,14 +27,8 @@ export const dbSource: DbSource = databaseUrl ? "neon" : "pglite";
  *   const rows2 = await sql.query("select * from todos where id = $1", [id]);
  */
 export interface Sql {
-  <T = Record<string, unknown>>(
-    strings: TemplateStringsArray,
-    ...values: unknown[]
-  ): Promise<T[]>;
-  query<T = Record<string, unknown>>(
-    text: string,
-    params?: unknown[],
-  ): Promise<T[]>;
+  <T = Record<string, unknown>>(strings: TemplateStringsArray, ...values: unknown[]): Promise<T[]>;
+  query<T = Record<string, unknown>>(text: string, params?: unknown[]): Promise<T[]>;
 }
 
 /**
@@ -107,15 +99,41 @@ function createNeonSql(): Promise<Sql> {
   return globalRef.__pgSqlPromise__;
 }
 
+/** DEMO: PGlite always builds WASM memory with maximum=32768 pages (2 Gi).
+ *  On a 512 Mi free instance that growth is an OOM kill. Cap it to 128 Mi
+ *  and start no larger than 64 Mi. Other Memory uses are left unchanged. */
+function capPgliteWasmMemory() {
+  const Native = WebAssembly.Memory;
+  if ((Native as unknown as { __demoCap?: boolean }).__demoCap) return;
+  const Capped = function (this: WebAssembly.Memory, descriptor: WebAssembly.MemoryDescriptor) {
+    const desc = descriptor ?? { initial: 0 };
+    const next =
+      desc.maximum === 32768
+        ? { ...desc, initial: Math.min(desc.initial ?? 1024, 1024), maximum: 2048 }
+        : desc;
+    return new Native(next);
+  } as unknown as typeof WebAssembly.Memory;
+  Object.setPrototypeOf(Capped, Native);
+  Capped.prototype = Native.prototype;
+  (Capped as unknown as { __demoCap: boolean }).__demoCap = true;
+  WebAssembly.Memory = Capped;
+}
+
 async function createPgliteSql(): Promise<Sql> {
   // Embedded Postgres, imported on demand so it never loads on the Neon path.
   // File-backed so auth users/sessions survive a Vite restart. Deployed apps
   // with DATABASE_URL never hit this path.
   globalRef.__pgliteInstance__ ??= (async () => {
+    capPgliteWasmMemory();
     const { PGlite } = await import("@electric-sql/pglite");
     const dataDir = join(process.cwd(), ".data", "pglite");
     mkdirSync(dataDir, { recursive: true });
     const pg = new PGlite(dataDir, {
+      // DEMO: stay inside a Render free instance (512 Mi). Default WASM memory
+      // starts at 128 Mi and may grow to 2 Gi; capPgliteWasmMemory() also caps
+      // the maximum.
+      initialMemory: 64 * 1024 * 1024,
+      relaxedDurability: true,
       parsers: {
         [OID_INT8]: Number,
         [OID_DATE]: identity,
@@ -146,9 +164,7 @@ async function createPgliteSql(): Promise<Sql> {
       import: "default",
       eager: true,
     }) as Record<string, string>;
-    const doneRows = await pg.query<{ name: string }>(
-      "select name from _migrations",
-    );
+    const doneRows = await pg.query<{ name: string }>("select name from _migrations");
     const done = doneRows.rows.map((r) => r.name);
     for (const { name, path } of pendingMigrations(Object.keys(migrations), done)) {
       // Apply + record atomically (parity with scripts/migrate.mjs) so a failed
