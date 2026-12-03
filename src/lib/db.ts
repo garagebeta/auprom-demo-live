@@ -109,7 +109,13 @@ function capPgliteWasmMemory() {
     const desc = descriptor ?? { initial: 0 };
     const next =
       desc.maximum === 32768
-        ? { ...desc, initial: Math.min(desc.initial ?? 1024, 1024), maximum: 2048 }
+        ? {
+            ...desc,
+            // The WASM module declares an initial of 2048 pages (128 Mi). A
+            // smaller import fails to instantiate.
+            initial: Math.max(desc.initial ?? 2048, 2048),
+            maximum: 2048,
+          }
         : desc;
     return new Native(next);
   } as unknown as typeof WebAssembly.Memory;
@@ -129,10 +135,10 @@ async function createPgliteSql(): Promise<Sql> {
     const dataDir = join(process.cwd(), ".data", "pglite");
     mkdirSync(dataDir, { recursive: true });
     const pg = new PGlite(dataDir, {
-      // DEMO: stay inside a Render free instance (512 Mi). Default WASM memory
-      // starts at 128 Mi and may grow to 2 Gi; capPgliteWasmMemory() also caps
-      // the maximum.
-      initialMemory: 64 * 1024 * 1024,
+      // DEMO: stay inside a Render free instance (512 Mi). 128 Mi is the
+      // module's declared initial; capPgliteWasmMemory() stops growth past that
+      // (the library default maximum is 2 Gi).
+      initialMemory: 128 * 1024 * 1024,
       relaxedDurability: true,
       parsers: {
         [OID_INT8]: Number,
