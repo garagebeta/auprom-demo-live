@@ -1,0 +1,34 @@
+# auprom-demo-live Render Blueprint — FREE web service, SYNTHETIC data only.
+# DATABASE_URL is wired (internal URL, never printed) to an EXISTING free Postgres instance that the owner chose to
+# share. scripts/start-demo.mjs isolates this app inside it (own database `auprom_demo_live`, else own schema
+# `demo_live`) so the other app's data and tables are never read, altered or dropped. This file does NOT declare
+# the database, so the Blueprint neither creates nor manages it.
+services:
+  - type: web
+    name: auprom-demo-live
+    runtime: node
+    plan: free
+    region: singapore
+    branch: main
+    buildCommand: npm ci && npm run build
+    startCommand: npm start
+    autoDeployTrigger: commit
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: auprom-owner-test-db
+          property: connectionString
+      - key: BETTER_AUTH_SECRET
+        generateValue: true
+      - key: BETTER_AUTH_URL
+        value: https://auprom-demo-live.onrender.com
+      - key: NITRO_PRESET
+        value: node-server
+      - key: AUPROM_DEMO_EMAIL_AUTH
+        value: "1"
+      - key: DEMO_TEST_CODES
+        value: "1"
+      - key: NODE_VERSION
+        value: "22"
+      - key: NODE_OPTIONS
+        value: --max-old-space-size=256
