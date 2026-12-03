@@ -16,6 +16,23 @@ const browser = await chromium.launch({
   executablePath: process.env.CHROME_PATH || "/usr/bin/google-chrome",
   args: ["--no-sandbox"],
 });
+
+async function sessionEmail(page) {
+  // The page may still be navigating right after sign-in; retry until the session endpoint answers.
+  for (let i = 0; i < 10; i += 1) {
+    try {
+      await page.waitForLoadState("load", { timeout: 30_000 });
+      return await page.evaluate(
+        async () =>
+          (await (await fetch("/api/auth/get-session", { credentials: "include" })).json())?.user
+            ?.email ?? null,
+      );
+    } catch {
+      await page.waitForTimeout(1000);
+    }
+  }
+  return null;
+}
 const step = (s) => console.log(`[smoke] ${s}`);
 try {
   // 1) sign up
@@ -50,11 +67,7 @@ try {
   await page.getByPlaceholder("อย่างน้อย 8 ตัว").fill(password);
   await page.getByRole("button", { name: "สมัครบัญชีอู่" }).click();
   await page.waitForURL((u) => !u.pathname.startsWith("/login"), { timeout: 60_000 });
-  const session1 = await page.evaluate(
-    async () =>
-      (await (await fetch("/api/auth/get-session", { credentials: "include" })).json())?.user
-        ?.email ?? null,
-  );
+  const session1 = await sessionEmail(page);
   step(`signed up; session user = ${session1}; landed on ${new URL(page.url()).pathname}`);
   if (session1 !== email) throw new Error("session after sign-up does not match");
   await ctx.close();
@@ -69,11 +82,7 @@ try {
   await page.getByPlaceholder("อย่างน้อย 8 ตัว").fill(password);
   await page.getByRole("button", { name: "เข้าสู่ระบบด้วยอีเมล" }).click();
   await page.waitForURL((u) => !u.pathname.startsWith("/login"), { timeout: 60_000 });
-  const session2 = await page.evaluate(
-    async () =>
-      (await (await fetch("/api/auth/get-session", { credentials: "include" })).json())?.user
-        ?.email ?? null,
-  );
+  const session2 = await sessionEmail(page);
   step(
     `signed in again in a fresh browser; session user = ${session2}; landed on ${new URL(page.url()).pathname}`,
   );
