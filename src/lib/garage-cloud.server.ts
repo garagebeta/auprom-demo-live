@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { getRequest } from "@tanstack/react-start/server";
 import { getSessionUser } from "@/lib/auth/verify.server";
 import { SEED_SHOP } from "@/lib/seed";
 import {
@@ -10,6 +11,12 @@ import {
   storageStamp,
   storageUpload,
 } from "@/lib/object-storage.server";
+import {
+  assertCan,
+  parseDirectory,
+  scopeOwnerToGarage,
+  type TenantDirectory,
+} from "@/lib/tenant/tenant";
 import type { BlacklistEntry, Customer, Job, ShopInfo } from "@/lib/types";
 import { emptyShop } from "@/lib/types";
 
@@ -34,6 +41,9 @@ export type ShopOwner = {
   ownerKey: string;
   userId: string;
   email: string | null;
+  /** ตั้งเมื่อผู้ใช้มีสิทธิ์รายอู่ (multi-tenant): ownerKey จะเป็น garage:<garageId> */
+  garageId?: string;
+  tenant?: TenantDirectory;
 };
 
 const MAX_BACKUPS = 8;
@@ -98,6 +108,46 @@ export function garageRevPath(ownerKey: string): string {
   return `${shopFolder(ownerKey)}/garage.rev`;
 }
 
+/** รายชื่ออู่/สิทธิ์ของผู้ใช้ (ไฟล์ demo ก่อนย้ายไปตาราง memberships) */
+export function tenantDirectoryPath(email: string): string {
+  return `tenancy/users/${pathSafe(email)}.json`;
+}
+
+/** ไม่มีไฟล์สิทธิ์ = โหมดเดิม (หนึ่งอีเมลหนึ่งอู่) ; มี = ต้องเลือกอู่ที่เป็นสมาชิกเท่านั้น */
+export async function loadTenantDirectory(email: string | null): Promise<TenantDirectory | null> {
+  if (!email) return null;
+  const raw = await storageDownload(tenantDirectoryPath(email)).catch(() => null);
+  if (!raw) return null;
+  try {
+    return parseDirectory(JSON.parse(raw));
+  } catch {
+    // ไฟล์สิทธิ์เสีย = ไม่ให้สิทธิ์ใดเลย (ไม่ย้อนไปโหมดเดิม)
+    return { memberships: [], garages: [] };
+  }
+}
+
+function requestHeaders(): { get(name: string): string | null } | null {
+  try {
+    return getRequest().headers;
+  } catch {
+    return null;
+  }
+}
+
+/** ใช้อู่ที่ผู้ใช้เลือก (header x-garage-id / cookie) ถ้ามีไฟล์สิทธิ์ — ไม่ใช่สมาชิก = ปฏิเสธ */
+export function applyTenant(
+  base: ShopOwner,
+  dir: TenantDirectory | null,
+  headers: { get(name: string): string | null } | null,
+): ShopOwner {
+  return scopeOwnerToGarage(base, dir, headers);
+}
+
+/** บังคับสิทธิ์เขียนฝั่งเซิร์ฟเวอร์ (viewer/ช่าง เขียนไม่ได้) — โหมดเดิมไม่มีผล */
+export function assertOwnerCanWrite(owner: ShopOwner): void {
+  if (owner.garageId && owner.tenant) assertCan(owner.tenant, owner.garageId, null, "write");
+}
+
 export function aliasObjectPath(userId: string): string {
   return `aliases/${pathSafe(`user:${userId}`)}.txt`;
 }
@@ -120,6 +170,7 @@ function mediaId(value: string): string {
 }
 
 export async function writeMedia(owner: ShopOwner, dataUrl: string): Promise<string> {
+  assertOwnerCanWrite(owner);
   if (!dataUrl.startsWith("data:image/") || dataUrl.length < 80 || dataUrl.length > 1_600_000) {
     throw new Error("รูปไม่พร้อมอัปขึ้นที่เก็บกลาง");
   }
@@ -201,7 +252,8 @@ export async function ownerFromAuth(context: {
     }
   }
   const ownerKey = email && email.includes("@") ? `email:${email}` : `user:${userId}`;
-  return { ownerKey, userId, email };
+  const base: ShopOwner = { ownerKey, userId, email };
+  return applyTenant(base, await loadTenantDirectory(email), requestHeaders());
 }
 
 function backupId(): string {
@@ -270,6 +322,8 @@ async function loadGarageBlobFresh(owner: ShopOwner): Promise<GarageBlob | null>
   if (primary && (primary.jobs.length > 0 || primary.customers.length > 0)) {
     return { ...primary, ownerKey: owner.ownerKey };
   }
+  // อู่แบบ multi-tenant: ห้ามไปหยิบไฟล์ของ key อื่น (อีเมล/alias) มาแทน
+  if (owner.garageId) return primary ? { ...primary, ownerKey: owner.ownerKey } : null;
   if (owner.email) add(`email:${owner.email}`);
   add(`user:${owner.userId}`);
   const aliasRaw = await storageDownload(aliasObjectPath(owner.userId));
@@ -320,6 +374,7 @@ export async function ensureGarageRev(owner: ShopOwner, savedAt: string): Promis
 }
 
 async function legacyKeysFor(owner: ShopOwner): Promise<string[]> {
+  if (owner.garageId) return [];
   const known = legacyMediaKeys.get(owner.ownerKey);
   if (known) return known;
   const candidates: string[] = [];
@@ -407,6 +462,7 @@ export async function listGarageBackups(owner: ShopOwner): Promise<BackupSummary
 }
 
 export async function createGarageBackup(owner: ShopOwner): Promise<BackupSummary[]> {
+  assertOwnerCanWrite(owner);
   return serializeWrite(owner.ownerKey, async () => {
     const current = (await loadGarageBlob(owner)) ?? emptyGarageBlob(owner.ownerKey);
     await snapshotBlob(owner, current);
@@ -461,6 +517,7 @@ async function writeBlob(
   known?: GarageBlob | null,
   expectedEtag?: string | null,
 ): Promise<GarageBlob> {
+  assertOwnerCanWrite(owner);
   await ensureGarageBucket();
   try {
     const { stampSystemVersion } = await import("@/lib/dev.server");
@@ -495,7 +552,7 @@ async function writeBlob(
     savedAt: new Date().toISOString(),
   };
   await storageUpload(path, JSON.stringify(next));
-  await storageUpload(aliasObjectPath(owner.userId), owner.ownerKey, "text/plain");
+  if (!owner.garageId) await storageUpload(aliasObjectPath(owner.userId), owner.ownerKey, "text/plain");
   try {
     await storageUpload(garageRevPath(owner.ownerKey), next.savedAt, "text/plain");
   } catch (err) {

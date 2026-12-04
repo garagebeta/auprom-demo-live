@@ -1,0 +1,36 @@
+{
+ "history": [
+  {
+   "id": "h1",
+   "at": "2026-12-02T09:00:00+07:00",
+   "jobId": "j1",
+   "jobNumber": "OP-2612-001",
+   "plate": "กข 1111",
+   "advisor": "สมชาย ที่ปรึกษา",
+   "crew": [
+    "ช่างเอ"
+   ],
+   "createdByName": "สมชาย ที่ปรึกษา",
+   "actor": {
+    "staffName": "สมชาย ที่ปรึกษา"
+   },
+   "action": "update",
+   "changes": [
+    {
+     "field": "status",
+     "from": "received",
+     "to": "repairing"
+    }
+   ]
+  }
+ ],
+ "deviceSeats": [
+  {
+   "ip": "10.0.0.1",
+   "deviceId": "dev-1",
+   "name": "สมชาย ที่ปรึกษา",
+   "nick": "เครื่องหน้าร้าน",
+   "at": "2026-12-01T08:00:00+07:00"
+  }
+ ]
+}
