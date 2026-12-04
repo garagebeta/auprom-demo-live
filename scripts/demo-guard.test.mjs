@@ -32,6 +32,11 @@ function* files(dir) {
 
 // Built from pieces so this file does not match itself.
 const j = (...p) => p.join("");
+// Schema/migration SQL, its docs and its two helper scripts legitimately name the database vendor and the
+// service role (they describe grants). Only those two generic words are allowed there; project ids, keys,
+// real addresses and names stay forbidden everywhere.
+const SCHEMA_PATHS = /^(supabase|docs)\/|^scripts\/(gen|test)-schema-v2\.sh$/;
+const SCHEMA_WORDS = new Set([j("supa", "base"), j("service", "_role")]);
 const FORBIDDEN = [
   [j("supa", "base"), "i", "external storage provider reference"],
   [j("sb_", "secret_"), "", "secret API key"],
@@ -59,6 +64,7 @@ test("no reference to the live system's storage, projects, keys or real addresse
     if (rel === "package-lock.json" || rel === "scripts/demo-guard.test.mjs") continue;
     const text = readFileSync(path, "utf8");
     for (const [pattern, flags, what] of FORBIDDEN) {
+      if (SCHEMA_PATHS.test(rel) && SCHEMA_WORDS.has(pattern)) continue;
       if (new RegExp(pattern, flags).test(text)) hits.push(`${rel}: ${what}`);
     }
   }
