@@ -20,7 +20,7 @@
     "test:schema": "bash scripts/test-schema-v2.sh && bash scripts/test-schema-mt.sh",
     "lint": "eslint .",
     "format": "prettier --write .",
-    "start": "node --max-old-space-size=256 --require ./scripts/cap-wasm-memory.cjs scripts/start-demo.mjs"
+    "start": "NODE_EXTRA_CA_CERTS=${NODE_EXTRA_CA_CERTS:-./certs/prod-ca-2021.crt} node --max-old-space-size=256 --require ./scripts/cap-wasm-memory.cjs scripts/start-demo.mjs"
   },
   "dependencies": {
     "@electric-sql/pglite": "^0.5.4",
