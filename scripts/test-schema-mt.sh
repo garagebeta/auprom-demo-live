@@ -96,7 +96,8 @@ expect_eq "authenticated เขียนตาราง platform_admins ไม�
 expect_eq "ตาราง platform_admins ไม่มี garage_id (ระดับแพลตฟอร์ม)" "select count(*) from information_schema.columns where table_schema='$S' and table_name='platform_admins' and column_name='garage_id'" "0"
 
 echo "== 2) import garage.json สมมติ 2 อู่"
-A_DOC="$(cat "$fx/garage-a.json")"; B_DOC="$(cat "$fx/garage-b.json")"; SIDE="$(cat "$fx/side-a.json")"
+# บรรทัดเคลม l2 ใช้เลข no ซ้ำกับ l1 (เหมือนข้อมูลจริง: ค่าแรง/อะไหล่เริ่มเลข 1 ทั้งคู่) เพื่อเทสต์ว่าคงลำดับต้นทาง
+A_DOC="$(node -e 'const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); for (const j of d.jobs) for (const c of j.claims||[]) for (const l of c.lines||[]) if (l.id==="l2") l.no=1; process.stdout.write(JSON.stringify(d))' "$fx/garage-a.json")"; B_DOC="$(cat "$fx/garage-b.json")"; SIDE="$(cat "$fx/side-a.json")"
 BA="$(imp "$A_DOC" garage-a owner-a@example.test "$SIDE")"
 [[ "$BA" =~ ^[0-9a-f-]{36}$ ]] && ok "import อู่ A" || bad "import อู่ A" "$BA"
 BB="$(imp "$B_DOC" garage-b Owner-B@Example.test)"
@@ -118,6 +119,8 @@ expect_eq "บริษัทประกัน/ยี่ห้อ/อะไห�
 expect_eq "ตั้งค่าแจ้งเตือนย้ายครบ" "select alert_lead_days||'/'||browser_notify||'/'||show_qc_bell||'/'||dismissed_alerts[1] from $S.notification_settings where garage_id='$GA'" "2/true/false/x1"
 expect_eq "หัวเอกสาร (ไม่มี branch ซ้ำ)" "select (doc_settings->>'taxId')||'/'||(doc_settings ? 'branch') from $S.garage_settings where garage_id='$GA'" "0000000000000/false"
 expect_eq "เคลม+รายการเคลม" "select (select count(*) from $S.claims where garage_id='$GA')||'/'||(select count(*) from $S.claim_lines where garage_id='$GA')" "1/2"
+expect_eq "รายการเคลมคงลำดับต้นทางแม้เลข no ซ้ำ (position)" "select string_agg(e->>'id', ',' order by o) from jsonb_array_elements((select $S._export_claim(c) from $S.claims c where garage_id='$GA' and legacy_id='k1')->'lines') with ordinality x(e,o)" "l1,l2"
+expect_eq "claim_lines.position = ลำดับใน garage.json" "select string_agg(legacy_id||':'||position, ',' order by position) from $S.claim_lines where garage_id='$GA'" "l1:1,l2:2"
 expect_eq "ความเสียหายผูกเคลมเดียวกัน" "select count(*) from $S.job_damages d join $S.claims c on c.garage_id=d.garage_id and c.claim_id=d.claim_id where d.garage_id='$GA'" "1"
 expect_eq "รูป 5 รูป ผูก media ของอู่ตัวเอง" "select count(*)||'/'||count(media_id) from $S.job_photos where garage_id='$GA'" "5/5"
 expect_eq "path ไฟล์อยู่ใต้ garages/<garage_id>/" "select count(*) from $S.media where storage_path not like 'garages/'||garage_id||'/media/%'" "0"

@@ -418,6 +418,8 @@ create table if not exists auprom_mt_demo.claim_lines (
   primary key (garage_id, line_id),
   foreign key (garage_id, branch_id, claim_id) references auprom_mt_demo.claims (garage_id, branch_id, claim_id) on update cascade on delete cascade
 );
+-- ลำดับบรรทัดตามต้นทาง (บรรทัดค่าแรง/อะไหล่ใช้เลข no ซ้ำกันได้ จึงเรียงด้วย line_no อย่างเดียวไม่ได้)
+alter table auprom_mt_demo.claim_lines add column if not exists position integer not null default 0;
 
 create table if not exists auprom_mt_demo.job_damages (
   garage_id        uuid not null, branch_id uuid not null, job_id uuid not null,
@@ -1275,13 +1277,13 @@ begin
       returning claim_id into clid;
       if auprom_mt_demo._t(c, 'id') <> '' then claim_map := claim_map || jsonb_build_object(auprom_mt_demo._t(c, 'id'), clid); end if;
       insert into auprom_mt_demo.claim_lines (garage_id, branch_id, claim_id, legacy_id, kind, line_no, part_no, item, qty, full_price, quoted_grade,
-        quoted, approved_grade, approved, discount_pct, supplier, round, status)
+        quoted, approved_grade, approved, discount_pct, supplier, round, status, position)
         select g, b, clid, nullif(auprom_mt_demo._t(e, 'id'), ''),
                case when auprom_mt_demo._t(e, 'kind') in ('labor','part','other') then auprom_mt_demo._t(e, 'kind') else 'other' end,
                coalesce(nullif(auprom_mt_demo._n(e, 'no'), 0), ord)::int, auprom_mt_demo._t(e, 'partNo'), auprom_mt_demo._t(e, 'item'), auprom_mt_demo._n(e, 'qty'),
                auprom_mt_demo._n(e, 'fullPrice'), auprom_mt_demo._t(e, 'quotedGrade'), auprom_mt_demo._n(e, 'quoted'), auprom_mt_demo._t(e, 'approvedGrade'),
                auprom_mt_demo._n(e, 'approved'), least(100, greatest(0, auprom_mt_demo._n(e, 'discountPct'))), auprom_mt_demo._t(e, 'supplier'),
-               auprom_mt_demo._t(e, 'round'), auprom_mt_demo._t(e, 'status')
+               auprom_mt_demo._t(e, 'round'), auprom_mt_demo._t(e, 'status'), ord
         from jsonb_array_elements(auprom_mt_demo._a(c -> 'lines')) with ordinality x(e, ord) where jsonb_typeof(e) = 'object';
       insert into auprom_mt_demo.job_money_notes (garage_id, branch_id, job_id, claim_id, legacy_id, category, label, amount, collected_at, position)
         select g, b, jid, clid, nullif(auprom_mt_demo._t(e, 'id'), ''), cat, auprom_mt_demo._t(e, 'label'), auprom_mt_demo._n(e, 'amount'), auprom_mt_demo._t(e, 'collectedAt'), ord
@@ -1625,11 +1627,11 @@ begin
         c.emcs::text, c.parts::text, c.comments::text)
         from auprom_mt_demo.claims c join auprom_mt_demo.jobs j using (garage_id, job_id) where c.garage_id=$2$q$],
     ['รายการเคลม (claim lines)',
-     $q$select concat_ws(chr(31), _t(j,'id'), _t(c,'id'), coalesce(nullif(_n(e,'no'),0), ord)::int::text, case when _t(e,'kind') in ('labor','part','other') then _t(e,'kind') else 'other' end,
+     $q$select concat_ws(chr(31), _t(j,'id'), _t(c,'id'), ord::text, coalesce(nullif(_n(e,'no'),0), ord)::int::text, case when _t(e,'kind') in ('labor','part','other') then _t(e,'kind') else 'other' end,
         _t(e,'partNo'), _t(e,'item'), round(_n(e,'qty'),2)::text, round(_n(e,'fullPrice'),2)::text, round(_n(e,'quoted'),2)::text, round(_n(e,'approved'),2)::text, _t(e,'supplier'), _t(e,'status'))
         from jsonb_array_elements($1) j cross join lateral jsonb_array_elements(_a(j->'claims')) c cross join lateral jsonb_array_elements(_a(c->'lines')) with ordinality x(e,ord)
         where jsonb_typeof(c)='object' and jsonb_typeof(e)='object'$q$,
-     $q$select concat_ws(chr(31), coalesce(j.legacy_id,''), coalesce(c.legacy_id,''), l.line_no::text, l.kind, l.part_no, l.item, round(l.qty,2)::text, round(l.full_price,2)::text, round(l.quoted,2)::text, round(l.approved,2)::text, l.supplier, l.status)
+     $q$select concat_ws(chr(31), coalesce(j.legacy_id,''), coalesce(c.legacy_id,''), l.position::text, l.line_no::text, l.kind, l.part_no, l.item, round(l.qty,2)::text, round(l.full_price,2)::text, round(l.quoted,2)::text, round(l.approved,2)::text, l.supplier, l.status)
         from auprom_mt_demo.claim_lines l join auprom_mt_demo.claims c using (garage_id, claim_id) join auprom_mt_demo.jobs j on j.garage_id=c.garage_id and j.job_id=c.job_id where l.garage_id=$2$q$],
     ['ความเสียหาย (damages)',
      $q$select concat_ws(chr(31), _t(j,'id'), ord::text, _t(e,'id'), _t(e,'area'), _t(e,'description'), coalesce(case when _t(e,'severity') in ('A','B','C','D') then _t(e,'severity') end,'-'), round(_n(e,'partCost'),2)::text, (coalesce(e->>'supplyShop','false')='true')::text, (coalesce(e->>'supplyInsurance','false')='true')::text)
@@ -1900,7 +1902,7 @@ language sql stable security invoker set search_path = pg_catalog, auprom_mt_dem
       'damages', c.parts, 'comments', c.comments,
       'lines', coalesce((select jsonb_agg(jsonb_build_object('id', coalesce(l.legacy_id, l.line_id::text), 'kind', l.kind, 'no', l.line_no, 'partNo', l.part_no,
                  'item', l.item, 'qty', l.qty, 'fullPrice', l.full_price, 'quotedGrade', l.quoted_grade, 'quoted', l.quoted, 'approvedGrade', l.approved_grade,
-                 'approved', l.approved, 'discountPct', l.discount_pct, 'supplier', l.supplier, 'round', l.round, 'status', l.status) order by l.line_no, l.line_id)
+                 'approved', l.approved, 'discountPct', l.discount_pct, 'supplier', l.supplier, 'round', l.round, 'status', l.status) order by l.position, l.line_no, l.line_id)
                from auprom_mt_demo.claim_lines l where l.garage_id = c.garage_id and l.claim_id = c.claim_id), '[]'),
       'charges',    coalesce((select jsonb_agg(jsonb_build_object('id', coalesce(n.legacy_id, n.note_id::text), 'label', n.label, 'amount', n.amount, 'collectedAt', n.collected_at) order by n.position)
                      from auprom_mt_demo.job_money_notes n where n.garage_id = c.garage_id and n.claim_id = c.claim_id and n.category = 'charge'), '[]'),
