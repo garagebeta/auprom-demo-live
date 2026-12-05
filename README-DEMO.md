@@ -16,7 +16,7 @@ Source: the live Grok Build project export of 2 Dec 2026, sanitized for a public
 - Start: `npm start`
 - Env: `NITRO_PRESET=node-server`, `AUPROM_DEMO_EMAIL_AUTH=1`, `DEMO_TEST_CODES=1`,
   `BETTER_AUTH_URL=https://<service>.onrender.com`, `NODE_VERSION=22`.
-  Optional: `BETTER_AUTH_SECRET` (otherwise generated per boot), `DEV_PASSWORD` (Developer page; locked if unset),
+  Optional: `BETTER_AUTH_SECRET` (otherwise generated per boot), `DEV_PASSWORD` (Developer / รหัสผู้สร้าง; ถ้าตั้งไว้ใช้ค่านั้น. ในโหมด DB หรือเว็บล็อกถ้าไม่ตั้ง จะเทียบกับรหัสล็อกอินของเจ้าของอู่หรือผู้ดูแลแพลตฟอร์ม),
   `DATABASE_URL` (otherwise ephemeral PGlite — data resets on each deploy/restart).
 
 ## Checks

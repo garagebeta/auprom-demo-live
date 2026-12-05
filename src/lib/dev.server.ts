@@ -4,8 +4,11 @@ import { APP_VERSION_CENTS, APP_VERSION_NAME } from "@/lib/app-version";
 import { env } from "@/lib/env.server";
 import { garageObjectPath, ownerFromAuth, replaceGarageBlob, type GarageBlob, type ShopOwner } from "@/lib/garage-cloud.server";
 import { storageDownload, storageListMeta, storageUpload } from "@/lib/object-storage.server";
+import { credentialPasswordMatches, devUnlockDecision, devUnlockUsesLoginPassword, envDevPasswordOk } from "@/lib/dev-unlock";
+import { can } from "@/lib/tenant/tenant";
+import { mtEnabled, mtIsPlatformAdmin } from "@/lib/mt/mt-db.server";
 
-/** DEMO: the developer page password comes only from the environment (unset = developer page locked). */
+/** ถ้าตั้งไว้ ใช้ค่านี้ตามพฤติกรรมเดิม ; ถ้าไม่ตั้ง ในโหมด DB/เว็บล็อกจะเทียบกับรหัสล็อกอินของเจ้าของหรือผู้ดูแลแพลตฟอร์ม */
 const DEV_PASSWORD = process.env.DEV_PASSWORD?.trim() || "";
 const FILE_LIMIT = 52_428_800;
 const ACCESS_LIMIT = 200;
@@ -66,16 +69,17 @@ function linksFor(owner: ShopOwner) {
 }
 
 function passwordOk(input: string): boolean {
-  if (!DEV_PASSWORD) return false; // DEMO: no password configured = locked
-  const a = Buffer.from(input);
-  const b = Buffer.from(DEV_PASSWORD);
-  if (a.length !== b.length) return false;
-  return timingSafeEqual(a, b);
+  return envDevPasswordOk(DEV_PASSWORD, input);
+}
+
+function signingSecret(): string {
+  return DEV_PASSWORD || process.env.BETTER_AUTH_SECRET?.trim() || "";
 }
 
 function sign(userId: string, exp: number): string {
-  if (!DEV_PASSWORD) throw new Error("ไม่ได้รับอนุญาต");
-  return createHmac("sha256", DEV_PASSWORD).update(`${userId}.${exp}`).digest("hex");
+  const key = signingSecret();
+  if (!key) throw new Error("ไม่ได้รับอนุญาต");
+  return createHmac("sha256", key).update(`${userId}.${exp}`).digest("hex");
 }
 
 export type ThreatRow = { ip: string; at: string; kind: "fail" | "lock"; note: string };
@@ -124,8 +128,41 @@ async function creatorNames(owner: ShopOwner): Promise<Set<string>> {
   return names;
 }
 
+async function isDevUnlockAdmin(owner: ShopOwner): Promise<boolean> {
+  try {
+    if (mtEnabled()) return mtIsPlatformAdmin({ userId: owner.userId, email: owner.email });
+    const { loadPlatformAdmins } = await import("@/lib/tenant-admin.server");
+    const { isPlatformAdmin } = await import("@/lib/tenant/tenant");
+    return isPlatformAdmin(await loadPlatformAdmins(), owner.email);
+  } catch {
+    return false;
+  }
+}
+
+async function loginPasswordOk(userId: string, password: string): Promise<boolean> {
+  try {
+    const { getSql } = await import("@/lib/db");
+    const sql = await getSql();
+    const rows = await sql.query<{ password: string | null }>(
+      `select password from account where "userId" = $1 and "providerId" = 'credential' limit 1`,
+      [userId],
+    );
+    return credentialPasswordMatches(rows[0]?.password, password);
+  } catch {
+    return false;
+  }
+}
+
 async function verifyDevPassword(owner: ShopOwner, password: string): Promise<{ ok: true } | { ok: false; locked: boolean }> {
-  if (passwordOk(password)) return { ok: true };
+  const decision = devUnlockDecision({
+    devPassword: DEV_PASSWORD,
+    entered: password,
+    usesLoginFallback: devUnlockUsesLoginPassword(process.env),
+    isPlatformAdmin: DEV_PASSWORD ? false : await isDevUnlockAdmin(owner),
+    isActiveGarageOwner: Boolean(owner.tenant && owner.garageId && can(owner.tenant, owner.garageId, null, "owner")),
+  });
+  if (decision === "env-ok") return { ok: true };
+  if (decision === "login-eligible" && (await loginPasswordOk(owner.userId, password))) return { ok: true };
   const path = sidePath(owner.ownerKey, "dev-threats.json");
   try {
     const rows = await readJson<ThreatRow[]>(path, []);
