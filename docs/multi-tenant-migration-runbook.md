@@ -115,6 +115,7 @@
 2. รัน `supabase/migrations/20261205090000_auprom_mt_demo.sql` แล้ว `supabase/demo/auprom_mt_demo_setup.sql`
 3. `grant_platform_admin(<อีเมลเจ้าของ>)` ; import สำเนา garage.json (อ่านอย่างเดียว) ด้วย `scripts/mt-import-sql.mjs` โหมดตรวจ → reconcile ต้องผ่านครบทุกข้อ
 4. Render: เว็บใหม่แผนฟรี env `MT_SCHEMA=auprom_mt_demo`, `DEMO_APP_SCHEMA=auprom_mt_demo_app`, `DEMO_LOCKED=1`, `DEMO_ALLOWED_EMAILS`, `DEMO_OWNER_EMAIL`, `DEMO_OWNER_PASSWORD`, `DATABASE_URL` (pooler, role `auprom_demo_app`), `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL`
+   `DEMO_OWNER_PASSWORD` ใช้เฉพาะตอนสร้างบัญชีเจ้าของครั้งแรก (ยาวอย่างน้อย 16 ตัว) — ถ้าบัญชีมีรหัสแล้ว สคริปต์ bootstrap จะไม่เขียนทับและไม่เพิกถอน session ดังนั้นรหัสที่เจ้าของเปลี่ยนเองจะไม่ย้อนกลับเมื่อเว็บรีสตาร์ตหรือ deploy ใหม่
 5. ถอด: ลบเว็บ Render → `supabase/demo/auprom_mt_demo_teardown.sql` → `supabase/rollbacks/20261205090000_auprom_mt_demo.sql`
 
 ## การต่อฐานข้อมูลด้วย TLS (verify-full)

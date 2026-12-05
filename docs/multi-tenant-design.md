@@ -324,7 +324,7 @@ undo_import, rollback, ติดตั้งใหม่, import ผ่าน CL
 
 - สร้างจาก template เดียวกัน แต่ policy ผูก role `auprom_demo_rls` แทน `authenticated` → **ไม่เปิดผ่าน Data API** ; ชุดทดสอบตรวจว่าต่างจาก prod แค่ชื่อ schema/role
 - role ล็อกอินของแอป `auprom_demo_app` (NOINHERIT, เป็นสมาชิก `auprom_demo_rls`) เป็นเจ้าของ schema `auprom_mt_demo_app` (ตารางล็อกอิน + `demo_objects`) เท่านั้น — ตั้งค่าด้วย `supabase/demo/auprom_mt_demo_setup.sql`, ถอดด้วย `auprom_mt_demo_teardown.sql`
-- ล็อกเว็บ: `DEMO_LOCKED=1` + `DEMO_ALLOWED_EMAILS` (ว่าง = ไม่มีใครเข้าได้) ; ปิดสมัครสมาชิกทั้งหมด ; ตรวจซ้ำตอนสร้าง session ; บัญชีเจ้าของสร้างจาก env ตอนเริ่มเซิร์ฟเวอร์ (`scripts/bootstrap-owner.mjs`) ; `noindex` + `robots.txt`
+- ล็อกเว็บ: `DEMO_LOCKED=1` + `DEMO_ALLOWED_EMAILS` (ว่าง = ไม่มีใครเข้าได้) ; ปิดสมัครสมาชิกทั้งหมด ; ตรวจซ้ำตอนสร้าง session ; บัญชีเจ้าของสร้างจาก env ตอนเริ่มเซิร์ฟเวอร์ครั้งแรกเท่านั้น (`scripts/bootstrap-owner.mjs` ใช้ `DEMO_OWNER_PASSWORD` เมื่อบัญชียังไม่มี — บัญชีที่มีรหัสแล้วจะไม่ถูกเขียนทับและไม่ถูกเพิกถอน session) ; `noindex` + `robots.txt`
 - รหัสผ่าน/คีย์อยู่ใน env ของ Render เท่านั้น (ไม่อยู่ใน repo)
 - ทดสอบเครื่อง: `scripts/local-mt-demo.sh` (PostgreSQL ชั่วคราว + อู่สังเคราะห์) แล้ว `scripts/mt-demo-e2e.mjs <url>` (ล็อกอิน → เลือกอู่ → ทุกเมนู → หน้าใบงาน + ใบพิมพ์ → `E2E_WRITE=1` แก้ตั้งค่าแล้วอ่านกลับ)
 
