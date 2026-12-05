@@ -46,7 +46,10 @@ try {
   await settle();
   await page.locator('input[type="email"]').fill(email);
   await page.locator('input[type="password"]').fill(password);
+  const signedIn = page.waitForResponse((r) => r.url().includes("/api/auth/sign-in/"), { timeout: 60_000 }).catch(() => null);
   await page.locator('form button[type="submit"]').click();
+  await signedIn;
+  await page.waitForURL((u) => !u.pathname.startsWith("/login"), { timeout: 60_000 }).catch(() => undefined);
   await settle();
   const session = await page.evaluate(async () => (await (await fetch("/api/auth/get-session")).json())?.user?.email ?? null);
   log(session === email.toLowerCase(), "ล็อกอินด้วยบัญชีเจ้าของ");
@@ -54,6 +57,7 @@ try {
   await page.goto(`${base}/garages`);
   await settle();
   const enter = page.getByRole("button", { name: "เข้าอู่นี้" });
+  await enter.first().waitFor({ timeout: 30_000 }).catch(() => undefined);
   const n = await enter.count();
   log(n >= 1, "หน้าเลือกอู่แสดงอู่ที่เป็นสมาชิก", `${n} อู่`);
   await shot("00-garages");
