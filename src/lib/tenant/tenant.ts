@@ -21,7 +21,16 @@ export const ROLES = [
 ] as const;
 export type Role = (typeof ROLES)[number];
 
-export type Action = "read" | "write" | "qc" | "money" | "money_read" | "admin" | "owner";
+export type Action =
+  | "read"
+  | "write"
+  | "qc"
+  | "money"
+  | "money_read"
+  | "admin"
+  | "owner"
+  | "stock"
+  | "stock_read";
 
 /** กลุ่มบทบาทต่อการกระทำ — ต้องตรงกับ r_* ใน migration */
 export const ROLE_GROUPS: Record<Action, readonly Role[]> = {
@@ -32,6 +41,10 @@ export const ROLE_GROUPS: Record<Action, readonly Role[]> = {
   money_read: ["owner", "manager", "creator", "accountant", "advisor", "viewer"],
   admin: ["owner", "manager", "creator"],
   owner: ["owner"],
+  // สต็อก (stock_items / stock_moves / ตัดสต็อกจากใบงาน / รายงานสต็อก): เฉพาะเจ้าของ/ผู้จัดการ/เสมียน
+  // ช่าง-ผู้รับเหมาห้ามแตะทั้งอ่านและเขียน ; viewer อ่านได้อย่างเดียว — ต้องตรง r_stock_w / r_stock_r ใน migration
+  stock: ["owner", "manager", "advisor"],
+  stock_read: ["owner", "manager", "advisor", "viewer"],
 };
 
 export const CREW_ROLES: readonly Role[] = ["mechanic", "contractor"];
@@ -260,4 +273,130 @@ export function scopeOwnerToGarage<T extends { ownerKey: string }>(
     );
   }
   return { ...base, ownerKey: tenantOwnerKey(picked.garageId), garageId: picked.garageId, tenant: dir };
+}
+
+// ───────────────────────── สต็อก: ช่างห้ามแตะ ─────────────────────────
+// สต็อกของโหมดไฟล์ (garage.json) อยู่ใน shop.stockItems / shop.stockMoves ฝั่งเซิร์ฟเวอร์จึงต้อง
+// "ตัดทิ้งตอนอ่าน" และ "คงของเดิมตอนเขียน" ให้บทบาทที่ไม่มีสิทธิ์ (ฝั่ง DB ใช้ RLS ชุดเดียวกัน)
+
+export type StockAccess = { read: boolean; write: boolean };
+
+export function stockAccess(dir: TenantDirectory | null, garageId: string | null | undefined): StockAccess {
+  // โหมดเดิม (ไม่มีไฟล์สิทธิ์) = ทำงานเหมือนเดิมทุกอย่าง
+  if (!dir || !garageId) return { read: true, write: true };
+  return { read: can(dir, garageId, null, "stock_read"), write: can(dir, garageId, null, "stock") };
+}
+
+type StockShop = { stockItems?: unknown[]; stockMoves?: unknown[] };
+
+/** ตัดสต็อกออกจากข้อมูลร้านที่จะส่งให้ผู้ใช้ที่ไม่มีสิทธิ์อ่าน */
+export function redactStock<S extends StockShop>(shop: S, access: StockAccess): S {
+  if (access.read) return shop;
+  return { ...shop, stockItems: [], stockMoves: [] };
+}
+
+/** ผู้ที่เขียนสต็อกไม่ได้: ใช้สต็อกที่เก็บอยู่เดิมเสมอ ไม่ว่าเครื่องจะส่งอะไรมา (กันทั้งแก้ ลบ และล้าง) */
+export function keepStoredStock<S extends StockShop>(next: S, stored: StockShop | null | undefined, access: StockAccess): S {
+  if (access.write) return next;
+  return { ...next, stockItems: stored?.stockItems, stockMoves: stored?.stockMoves };
+}
+
+export function assertCanStock(dir: TenantDirectory | null, garageId: string | null | undefined, mode: "read" | "write"): void {
+  if (!dir || !garageId) return;
+  if (!can(dir, garageId, null, mode === "write" ? "stock" : "stock_read")) {
+    throw new TenantError("forbidden", "ไม่มีสิทธิ์ใช้สต็อก");
+  }
+}
+
+// ───────────────────────── ผู้ดูแลแพลตฟอร์ม (ผู้สร้างอู่) ─────────────────────────
+// ไม่ผูกกับอู่ใด: มีเฉพาะเจ้าของระบบและผู้ร่วมดูแล (พีท) — ตรงกับตาราง platform_admins ใน DB
+// เจ้าของอู่ทำได้แค่เพิ่มสาขา/พนักงานในอู่ตัวเอง สร้างอู่ใหม่ไม่ได้
+
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+export function normalizeEmail(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const v = value.trim().toLowerCase();
+  return EMAIL_RE.test(v) ? v : null;
+}
+
+/** อ่านรายชื่อผู้ดูแลแพลตฟอร์มอย่างระวัง: ข้อมูลเสีย/รูปแบบผิด = ไม่มีใครเป็น (fail-closed) */
+export function parsePlatformAdmins(raw: unknown): string[] {
+  const list = Array.isArray(raw) ? raw : raw && typeof raw === "object" ? (raw as { emails?: unknown }).emails : null;
+  if (!Array.isArray(list)) return [];
+  const out: string[] = [];
+  for (const item of list) {
+    const e = normalizeEmail(item);
+    if (e && !out.includes(e)) out.push(e);
+  }
+  return out;
+}
+
+export function isPlatformAdmin(admins: readonly string[], email: string | null | undefined): boolean {
+  const e = normalizeEmail(email);
+  return e !== null && admins.includes(e);
+}
+
+export function assertPlatformAdmin(admins: readonly string[], email: string | null | undefined): void {
+  if (!isPlatformAdmin(admins, email)) {
+    throw new TenantError("forbidden", "เฉพาะผู้ดูแลระบบเท่านั้นที่สร้างอู่ใหม่ได้");
+  }
+}
+
+const SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/;
+
+export function normalizeSlug(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const v = value.trim().toLowerCase();
+  return SLUG_RE.test(v) ? v : null;
+}
+
+/** เพิ่มอู่ + สิทธิ์เจ้าของลงรายชื่อสิทธิ์ของผู้ใช้ (ไม่แก้ของเดิม ไม่ซ้ำ) */
+export function withGarageMembership(
+  dir: TenantDirectory | null,
+  ref: GarageRef,
+  membership: Omit<Membership, "garageId">,
+): TenantDirectory {
+  const base: TenantDirectory = dir ?? { memberships: [], garages: [] };
+  const garages = base.garages.some((g) => g.garageId === ref.garageId)
+    ? base.garages.map((g) => (g.garageId === ref.garageId ? { ...g, ...ref } : g))
+    : [...base.garages, ref];
+  const dup = base.memberships.some(
+    (m) => m.garageId === ref.garageId && m.branchId === membership.branchId && m.role === membership.role,
+  );
+  const memberships = dup
+    ? base.memberships.map((m) =>
+        m.garageId === ref.garageId && m.branchId === membership.branchId && m.role === membership.role
+          ? { ...m, active: membership.active }
+          : m,
+      )
+    : [...base.memberships, { garageId: ref.garageId, ...membership }];
+  return { garages, memberships };
+}
+
+/** เจ้าของอู่เพิ่มพนักงานในอู่ตัวเองเท่านั้น: ผู้เรียกต้องเป็น owner ของอู่นั้น, ห้ามตั้งเป็น owner ผ่านทางนี้ */
+export function assertCanAddStaff(dir: TenantDirectory, garageId: string, role: Role): void {
+  assertCan(dir, garageId, null, "owner");
+  if (role === "owner") throw new TenantError("forbidden", "การตั้งเจ้าของอู่เพิ่มต้องทำโดยผู้ดูแลระบบ");
+  if (!ROLES.includes(role)) throw new TenantError("forbidden", "บทบาทไม่ถูกต้อง");
+}
+
+/** cookie อู่ล่าสุด (ตั้งหลังเลือกอู่) — ค่าถูกตรวจซ้ำทุกคำขอด้วย resolveActiveGarage จึงปลอมสิทธิ์ไม่ได้ */
+export function garageCookieSetting(garageId: string): {
+  name: string;
+  value: string;
+  options: { path: "/"; maxAge: number; sameSite: "lax"; httpOnly: true; secure: true };
+} {
+  if (!isGarageId(garageId)) throw new TenantError("forbidden", "รหัสอู่ไม่ถูกต้อง");
+  return {
+    name: GARAGE_COOKIE,
+    value: garageId,
+    options: { path: "/", maxAge: 31536000, sameSite: "lax", httpOnly: true, secure: true },
+  };
+}
+
+/** ที่เก็บไฟล์ของ ownerKey: อู่หลายอู่ → garages/<id> (ตรงกับที่สคริปต์คัดลอกรูปวางไว้) ; โหมดเดิม → shops/<key> */
+export function storageFolderFor(ownerKey: string, legacyFolder: (key: string) => string): string {
+  const id = garageIdFromOwnerKey(ownerKey);
+  return id ? garageStorageFolder(id) : legacyFolder(ownerKey);
 }

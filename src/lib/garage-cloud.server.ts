@@ -13,8 +13,12 @@ import {
 } from "@/lib/object-storage.server";
 import {
   assertCan,
+  keepStoredStock,
   parseDirectory,
+  redactStock,
   scopeOwnerToGarage,
+  stockAccess,
+  storageFolderFor,
   type TenantDirectory,
 } from "@/lib/tenant/tenant";
 import type { BlacklistEntry, Customer, Job, ShopInfo } from "@/lib/types";
@@ -96,8 +100,9 @@ function pathSafe(value: string): string {
   return (safe || "shop").slice(0, 120);
 }
 
+/** โหมดเดิม: shops/<key> ; อู่หลายอู่ (garage:<id>): garages/<id> — ที่เดียวกับที่สคริปต์ย้ายคัดลอกรูปไปวาง */
 export function shopFolder(ownerKey: string): string {
-  return `shops/${pathSafe(ownerKey)}`;
+  return storageFolderFor(ownerKey, (key) => `shops/${pathSafe(key)}`);
 }
 
 export function garageObjectPath(ownerKey: string): string {
@@ -153,16 +158,16 @@ export function aliasObjectPath(userId: string): string {
 }
 
 function backupIndexPath(ownerKey: string): string {
-  return `shops/${pathSafe(ownerKey)}/backups.json`;
+  return `${shopFolder(ownerKey)}/backups.json`;
 }
 
 function backupObjectPath(ownerKey: string, id: string): string {
   const safeId = pathSafe(id) || "backup";
-  return `shops/${pathSafe(ownerKey)}/backups/${safeId}.json`;
+  return `${shopFolder(ownerKey)}/backups/${safeId}.json`;
 }
 
 function mediaObjectPath(ownerKey: string, id: string): string {
-  return `shops/${pathSafe(ownerKey)}/media/${pathSafe(id)}.txt`;
+  return `${shopFolder(ownerKey)}/media/${pathSafe(id)}.txt`;
 }
 
 function mediaId(value: string): string {
@@ -233,10 +238,13 @@ function externalizeBlob(blob: GarageBlob): { blob: GarageBlob; files: Map<strin
   return { blob: { ...blob, jobs }, files };
 }
 
-export async function ownerFromAuth(context: {
+export type AuthIdentity = { userId: string; email: string | null; ownerKey: string };
+
+/** ตัวตนผู้ใช้ก่อนเลือกอู่ (ใช้ในหน้าเลือกอู่ ซึ่งยังไม่มีอู่ที่ใช้งาน) */
+export async function identityFromAuth(context: {
   userId: string;
   bearerToken?: string;
-}): Promise<ShopOwner> {
+}): Promise<AuthIdentity> {
   let session = context.bearerToken ? await getSessionUser(context.bearerToken) : null;
   if (!session) session = await getSessionUser();
   let email = session?.email?.trim().toLowerCase() || null;
@@ -252,8 +260,15 @@ export async function ownerFromAuth(context: {
     }
   }
   const ownerKey = email && email.includes("@") ? `email:${email}` : `user:${userId}`;
-  const base: ShopOwner = { ownerKey, userId, email };
-  return applyTenant(base, await loadTenantDirectory(email), requestHeaders());
+  return { userId, email, ownerKey };
+}
+
+export async function ownerFromAuth(context: {
+  userId: string;
+  bearerToken?: string;
+}): Promise<ShopOwner> {
+  const base: ShopOwner = await identityFromAuth(context);
+  return applyTenant(base, await loadTenantDirectory(base.email), requestHeaders());
 }
 
 function backupId(): string {
@@ -300,7 +315,35 @@ async function readBlobAt(path: string, ownerKey: string): Promise<GarageBlob | 
   return parseBlob(raw, ownerKey);
 }
 
+/** สต็อกที่ผู้ใช้คนนี้ "เห็น/แก้ได้" — โหมดเดิมได้ทั้งหมด ; ช่าง/ผู้รับเหมา/บทบาทอื่นนอกกลุ่มสต็อก ไม่ได้ */
+export function stockAccessOf(owner: ShopOwner) {
+  return stockAccess(owner.tenant ?? null, owner.garageId);
+}
+
+/** สิทธิ์ที่ส่งให้หน้าจอซ่อนเมนู/ปุ่ม (ไม่ใช่ตัวบังคับ — ตัวบังคับคือ blobForOwner / writeBlob) */
+export function accessOf(owner: ShopOwner) {
+  const a = stockAccessOf(owner);
+  return {
+    tenant: Boolean(owner.garageId),
+    garageId: owner.garageId ?? null,
+    stockRead: a.read,
+    stockWrite: a.write,
+  };
+}
+
+/** ตัดสต็อกออกก่อนส่งให้ผู้ใช้ที่ไม่มีสิทธิ์อ่าน */
+export function blobForOwner(owner: ShopOwner, blob: GarageBlob): GarageBlob {
+  const access = stockAccessOf(owner);
+  return access.read ? blob : { ...blob, shop: redactStock(blob.shop, access) };
+}
+
+/** ทุกทางอ่านที่ออกไปหาผู้ใช้ต้องผ่านตัวนี้ (ข้างในไฟล์ใช้ loadGarageBlobRaw เพื่อเขียนกลับโดยไม่ทำสต็อกหาย) */
 export async function loadGarageBlob(owner: ShopOwner, fresh = false): Promise<GarageBlob | null> {
+  const blob = await loadGarageBlobRaw(owner, fresh);
+  return blob ? blobForOwner(owner, blob) : null;
+}
+
+async function loadGarageBlobRaw(owner: ShopOwner, fresh = false): Promise<GarageBlob | null> {
   if (!fresh) {
     const cached = blobCache.get(owner.ownerKey);
     if (cached && Date.now() - cached.at < BLOB_CACHE_MS) return cached.blob;
@@ -464,13 +507,17 @@ export async function listGarageBackups(owner: ShopOwner): Promise<BackupSummary
 export async function createGarageBackup(owner: ShopOwner): Promise<BackupSummary[]> {
   assertOwnerCanWrite(owner);
   return serializeWrite(owner.ownerKey, async () => {
-    const current = (await loadGarageBlob(owner)) ?? emptyGarageBlob(owner.ownerKey);
+    const current = (await loadGarageBlobRaw(owner)) ?? emptyGarageBlob(owner.ownerKey);
     await snapshotBlob(owner, current);
     return readBackupIndex(owner);
   });
 }
 
 export async function loadGarageBackup(owner: ShopOwner, id: string): Promise<GarageBlob> {
+  return blobForOwner(owner, await loadGarageBackupRaw(owner, id));
+}
+
+async function loadGarageBackupRaw(owner: ShopOwner, id: string): Promise<GarageBlob> {
   await ensureGarageBucket();
   const raw = await storageDownload(backupObjectPath(owner.ownerKey, id));
   const parsed = raw ? parseBlob(raw, owner.ownerKey) : null;
@@ -480,12 +527,12 @@ export async function loadGarageBackup(owner: ShopOwner, id: string): Promise<Ga
 
 export async function restoreGarageBackup(owner: ShopOwner, id: string): Promise<GarageBlob> {
   return serializeWrite(owner.ownerKey, async () => {
-    const parsed = await loadGarageBackup(owner, id);
-    const current = await loadGarageBlob(owner);
+    const parsed = await loadGarageBackupRaw(owner, id);
+    const current = await loadGarageBlobRaw(owner);
     if (current && (current.jobs.length > 0 || current.customers.length > 0)) {
       await snapshotBlob(owner, current);
     }
-    return writeBlob(owner, parsed, "never", true);
+    return blobForOwner(owner, await writeBlob(owner, parsed, "never", true));
   });
 }
 
@@ -500,7 +547,7 @@ export async function saveGarageBlob(owner: ShopOwner, blob: GarageBlob): Promis
 export async function replaceGarageBlob(owner: ShopOwner, blob: GarageBlob): Promise<void> {
   await serializeWrite(owner.ownerKey, async () => {
     await withShopLock(owner.ownerKey, async () => {
-      const current = await loadGarageBlob(owner);
+      const current = await loadGarageBlobRaw(owner);
       if (current && (current.jobs.length > 0 || current.customers.length > 0)) {
         await snapshotBlob(owner, current);
       }
@@ -544,11 +591,13 @@ async function writeBlob(
   ) {
     throw new Error("ไม่เขียนทับข้อมูลอู่ด้วยชุดว่าง");
   }
+  // สต็อก: ผู้ที่เขียนสต็อกไม่ได้ (ช่าง/ผู้ชม/บทบาทนอกกลุ่ม) ใช้ของเดิมที่เก็บไว้เสมอ ไม่ว่าเครื่องส่งอะไรมา
+  const stockSafeShop = keepStoredStock(extracted.blob.shop, existing?.shop, stockAccessOf(owner));
   const next: GarageBlob = {
     ...extracted.blob,
     v: 1,
     ownerKey: owner.ownerKey,
-    shop: emptyShop(extracted.blob.shop),
+    shop: emptyShop(stockSafeShop),
     savedAt: new Date().toISOString(),
   };
   await storageUpload(path, JSON.stringify(next));
@@ -575,10 +624,10 @@ export async function patchGarageBlob(
         const path = garageObjectPath(owner.ownerKey);
         const stamp = await storageStamp(path).catch(() => null);
         const expectedEtag = stamp ? stamp.etag : undefined;
-        const current = (await loadGarageBlob(owner, true)) ?? emptyGarageBlob(owner.ownerKey);
+        const current = (await loadGarageBlobRaw(owner, true)) ?? emptyGarageBlob(owner.ownerKey);
         const next = await patch(current);
         try {
-          return await writeBlob(owner, next, "auto", false, current, expectedEtag);
+          return blobForOwner(owner, await writeBlob(owner, next, "auto", false, current, expectedEtag));
         } catch (err) {
           last = err;
           if (!(err instanceof Error) || err.message !== "CONFLICT" || attempt === 2) throw err;

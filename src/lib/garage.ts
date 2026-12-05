@@ -766,7 +766,7 @@ export const loadGarage = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
   .handler(async ({ context }) => {
     const ownerCtx = ctx(context);
-    const { ownerFromAuth, loadGarageBlob, saveGarageBlob, emptyGarageBlob, ensureGarageRev } = await cloud();
+    const { ownerFromAuth, loadGarageBlob, saveGarageBlob, emptyGarageBlob, ensureGarageRev, accessOf } = await cloud();
     const owner = await ownerFromAuth(ownerCtx);
     try {
     let blob = await loadGarageBlob(owner);
@@ -802,6 +802,7 @@ export const loadGarage = createServerFn({ method: "POST" })
         return parsed.success ? [parsed.data] : [];
       }),
       savedAt: blob.savedAt || "",
+      access: accessOf(owner),
     };
     } catch (err) {
       const message = err instanceof Error ? err.message : "";

@@ -16,6 +16,7 @@ import { Route as BenzRouteImport } from './routes/benz'
 import { Route as BoardRouteImport } from './routes/board'
 import { Route as CustomersRouteImport } from './routes/customers'
 import { Route as DevRouteImport } from './routes/dev'
+import { Route as GaragesRouteImport } from './routes/garages'
 import { Route as HistoryRouteImport } from './routes/history'
 import { Route as IntakeRouteImport } from './routes/intake'
 import { Route as LoginRouteImport } from './routes/login'
@@ -64,6 +65,11 @@ const CustomersRoute = CustomersRouteImport.update({
 const DevRoute = DevRouteImport.update({
   id: '/dev',
   path: '/dev',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const GaragesRoute = GaragesRouteImport.update({
+  id: '/garages',
+  path: '/garages',
   getParentRoute: () => rootRouteImport,
 } as any)
 const HistoryRoute = HistoryRouteImport.update({
@@ -145,6 +151,7 @@ export interface FileRoutesByFullPath {
   '/board': typeof BoardRoute
   '/customers': typeof CustomersRoute
   '/dev': typeof DevRoute
+  '/garages': typeof GaragesRoute
   '/history': typeof HistoryRoute
   '/intake': typeof IntakeRoute
   '/login': typeof LoginRoute
@@ -168,6 +175,7 @@ export interface FileRoutesByTo {
   '/board': typeof BoardRoute
   '/customers': typeof CustomersRoute
   '/dev': typeof DevRoute
+  '/garages': typeof GaragesRoute
   '/history': typeof HistoryRoute
   '/intake': typeof IntakeRoute
   '/login': typeof LoginRoute
@@ -192,6 +200,7 @@ export interface FileRoutesById {
   '/board': typeof BoardRoute
   '/customers': typeof CustomersRoute
   '/dev': typeof DevRoute
+  '/garages': typeof GaragesRoute
   '/history': typeof HistoryRoute
   '/intake': typeof IntakeRoute
   '/login': typeof LoginRoute
@@ -217,6 +226,7 @@ export interface FileRouteTypes {
     | '/board'
     | '/customers'
     | '/dev'
+    | '/garages'
     | '/history'
     | '/intake'
     | '/login'
@@ -240,6 +250,7 @@ export interface FileRouteTypes {
     | '/board'
     | '/customers'
     | '/dev'
+    | '/garages'
     | '/history'
     | '/intake'
     | '/login'
@@ -263,6 +274,7 @@ export interface FileRouteTypes {
     | '/board'
     | '/customers'
     | '/dev'
+    | '/garages'
     | '/history'
     | '/intake'
     | '/login'
@@ -287,6 +299,7 @@ export interface RootRouteChildren {
   BoardRoute: typeof BoardRoute
   CustomersRoute: typeof CustomersRoute
   DevRoute: typeof DevRoute
+  GaragesRoute: typeof GaragesRoute
   HistoryRoute: typeof HistoryRoute
   IntakeRoute: typeof IntakeRoute
   LoginRoute: typeof LoginRoute
@@ -352,6 +365,13 @@ declare module '@tanstack/react-router' {
       path: '/dev'
       fullPath: '/dev'
       preLoaderRoute: typeof DevRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/garages': {
+      id: '/garages'
+      path: '/garages'
+      fullPath: '/garages'
+      preLoaderRoute: typeof GaragesRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/history': {
@@ -463,6 +483,7 @@ const rootRouteChildren: RootRouteChildren = {
   BoardRoute: BoardRoute,
   CustomersRoute: CustomersRoute,
   DevRoute: DevRoute,
+  GaragesRoute: GaragesRoute,
   HistoryRoute: HistoryRoute,
   IntakeRoute: IntakeRoute,
   LoginRoute: LoginRoute,

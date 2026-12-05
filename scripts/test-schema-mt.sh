@@ -39,6 +39,15 @@ file_fail()   { local out; if out="$(q -f "$2" 2>&1)"; then bad "$1" "ควร 
 val() { q -tAc "$1"; }
 # imp <json> <slug> <owner-email|""> [side-json]  — เรียก import_garage_json (psql ส่ง JSON เป็นตัวแปร ไม่ต้อง escape)
 imp() { q -tA -v d="$1" -v slug="$2" -v em="$3" -v s="${4:-{\}}" <<<"select $S.import_garage_json(:'d'::jsonb, :'slug', nullif(:'em', ''), :'s'::jsonb)" 2>&1; }
+# rec <garage.json> <garage-id> <side-json> [tamper-sql] — เรียก reconcile_garage_json คืนชื่อการตรวจที่ไม่ตรง (ว่าง = ตรงทุกข้อ)
+#   tamper-sql (ไม่บังคับ) รันใน transaction แล้ว rollback เพื่อจำลองข้อมูลที่ย้ายแล้วเพี้ยน
+#   ตัวแปร ACCEPT=true ยอมรับรายการที่ import ข้าม (ข้อมูลสมมติ A ตั้งใจใส่ข้อมูลเสียไว้ 1 รายการ)
+rec() { q -tA -v d="$1" -v g="$2" -v s="${3:-{\}}" -v acc="${ACCEPT:-false}" <<<"begin; ${4:-select 1 where false;} select check_name from $S.reconcile_garage_json(:'d'::jsonb, :'g'::uuid, :'s'::jsonb, :'acc'::boolean) where not ok; rollback;" 2>&1; }
+# recf <doc-file> <garage-id> <side-file> [tamper-sql] — เหมือน rec แต่อ่านไฟล์ (ข้อมูลขนาดใหญ่เกินขนาดอาร์กิวเมนต์)
+recf() { q -tA -v g="$2" -v acc="${ACCEPT:-false}" <<<"\\set d `cat $1`
+\\set s `cat $3`
+begin; ${4:-select 1 where false;} select check_name from $S.reconcile_garage_json(:'d'::jsonb, :'g'::uuid, :'s'::jsonb, :'acc'::boolean) where not ok; rollback;" 2>&1; }
+expect_str() { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1" "ได้ '$2' คาดว่า '$3'"; fi; }
 # as <auth-sub> <garage-id|-> <sql>  — จำลองคำขอของผู้ใช้ที่ล็อกอิน (role authenticated) และอู่ที่เลือก
 as_sql() {
   local g="$2"; [ "$g" = "-" ] && g=""
@@ -61,12 +70,12 @@ echo "== 1) ติดตั้ง (และรันซ้ำ) + โครง�
 q -c "create schema auprom_dev; create table auprom_dev.sentinel(x int); insert into auprom_dev.sentinel values (1);" >/dev/null
 file_ok "migration ติดตั้งได้" "$mig/20261205090000_auprom_mt_dev.sql"
 file_ok "migration รันซ้ำได้ (idempotent)" "$mig/20261205090000_auprom_mt_dev.sql"
-expect_eq "ทุกตารางมี garage_id (ยกเว้น app_users)" \
-  "select coalesce(string_agg(c.relname, ','), '') from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='$S' and c.relkind='r' and c.relname<>'app_users' and not exists (select 1 from pg_attribute a where a.attrelid=c.oid and a.attname='garage_id' and a.attnotnull)" ""
+expect_eq "ทุกตารางมี garage_id (ยกเว้น app_users และ platform_admins ซึ่งเป็นตัวตนระดับแพลตฟอร์ม)" \
+  "select coalesce(string_agg(c.relname, ','), '') from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='$S' and c.relkind='r' and c.relname not in ('app_users','platform_admins') and not exists (select 1 from pg_attribute a where a.attrelid=c.oid and a.attname='garage_id' and a.attnotnull)" ""
 expect_eq "จำนวนตารางที่มี garage_id" \
   "select count(*) from pg_class c join pg_namespace n on n.oid=c.relnamespace join pg_attribute a on a.attrelid=c.oid and a.attname='garage_id' where n.nspname='$S' and c.relkind='r'" "36"
-expect_eq "PK ทุกตาราง (ยกเว้น app_users) มี garage_id" \
-  "select coalesce(string_agg(c.relname, ','), '') from pg_constraint k join pg_class c on c.oid=k.conrelid join pg_namespace n on n.oid=c.relnamespace where n.nspname='$S' and k.contype='p' and c.relname<>'app_users' and not exists (select 1 from pg_attribute a where a.attrelid=c.oid and a.attname='garage_id' and a.attnum = any(k.conkey))" ""
+expect_eq "PK ทุกตาราง (ยกเว้น app_users, platform_admins) มี garage_id" \
+  "select coalesce(string_agg(c.relname, ','), '') from pg_constraint k join pg_class c on c.oid=k.conrelid join pg_namespace n on n.oid=c.relnamespace where n.nspname='$S' and k.contype='p' and c.relname not in ('app_users','platform_admins') and not exists (select 1 from pg_attribute a where a.attrelid=c.oid and a.attname='garage_id' and a.attnum = any(k.conkey))" ""
 expect_eq "FK ระหว่างตารางข้อมูลอู่ทุกเส้นมี garage_id (อ้างข้ามอู่ไม่ได้)" \
   "select coalesce(string_agg(k.conname, ','), '') from pg_constraint k join pg_class c on c.oid=k.conrelid join pg_namespace n on n.oid=c.relnamespace join pg_class f on f.oid=k.confrelid where n.nspname='$S' and k.contype='f' and f.relname<>'app_users' and not exists (select 1 from pg_attribute a where a.attrelid=c.oid and a.attname='garage_id' and a.attnum = any(k.conkey))" ""
 expect_eq "ทุกตารางเปิด RLS" \
@@ -76,6 +85,10 @@ expect_eq "ทุกตารางมี policy ครบ 4 คำสั่ง"
 expect_eq "anon ไม่มีสิทธิ์ใช้ schema" "select has_schema_privilege('anon', '$S', 'usage')" "f"
 expect_eq "authenticated เรียก import ไม่ได้" "select has_function_privilege('authenticated', '$S.import_garage_json(jsonb,text,text,jsonb)', 'execute')" "f"
 expect_eq "authenticated เรียก undo_import ไม่ได้" "select has_function_privilege('authenticated', '$S.undo_import(uuid)', 'execute')" "f"
+expect_eq "authenticated เรียก reconcile ไม่ได้" "select has_function_privilege('authenticated', '$S.reconcile_garage_json(jsonb,uuid,jsonb,boolean)', 'execute')" "f"
+expect_eq "authenticated แต่งตั้ง platform admin เองไม่ได้ (grant/revoke)" "select has_function_privilege('authenticated', '$S.grant_platform_admin(text,text)', 'execute') or has_function_privilege('authenticated', '$S.revoke_platform_admin(text)', 'execute')" "f"
+expect_eq "authenticated เขียนตาราง platform_admins ไม่ได้" "select has_table_privilege('authenticated', '$S.platform_admins', 'insert') or has_table_privilege('authenticated', '$S.platform_admins', 'update') or has_table_privilege('authenticated', '$S.platform_admins', 'delete')" "f"
+expect_eq "ตาราง platform_admins ไม่มี garage_id (ระดับแพลตฟอร์ม)" "select count(*) from information_schema.columns where table_schema='$S' and table_name='platform_admins' and column_name='garage_id'" "0"
 
 echo "== 2) import garage.json สมมติ 2 อู่"
 A_DOC="$(cat "$fx/garage-a.json")"; B_DOC="$(cat "$fx/garage-b.json")"; SIDE="$(cat "$fx/side-a.json")"
@@ -118,6 +131,60 @@ expect_eq "ตัวนับเลขงานต่อจากเลขเด
 expect_eq "ฟิลด์ที่ไม่มีคอลัมน์เก็บใน extra" "select extra->>'driveFolderId' from $S.jobs where garage_id='$GA' and legacy_id='j1'" "fake-folder"
 expect_eq "import ไม่เขียน audit_log" "select count(*) from $S.audit_log" "0"
 
+echo "== 2b) reconcile: เทียบ garage.json กับแถวที่ import (นับ + checksum) และจับข้อมูลเพี้ยน"
+expect_str "reconcile อู่ A ที่ import ข้ามข้อมูลเสีย 1 รายการ: โหมดเข้มงวดต้องรายงาน" "$(rec "$A_DOC" "$GA" "$SIDE" | tr '\n' ';')" "สต็อกการเคลื่อนไหวที่ถูกข้าม (item หาย/จำนวนผิด) (ต้องเป็น 0 เว้นแต่ยอมรับการข้าม);"
+export ACCEPT=true
+expect_str "reconcile อู่ A (พร้อมไฟล์ข้างเคียง, ยอมรับรายการที่ข้าม): ตรงทุกข้อ" "$(rec "$A_DOC" "$GA" "$SIDE" | tr '\n' ';')" ""
+expect_str "reconcile อู่ B: ตรงทุกข้อ" "$(rec "$B_DOC" "$GB" | tr '\n' ';')" ""
+expect_fail "reconcile อู่ที่ไม่มีอยู่ → error" "select * from $S.reconcile_garage_json('{}'::jsonb, gen_random_uuid())" "ไม่พบอู่"
+tamper() { # <ชื่อทดสอบ> <ชื่อ check ที่ต้องแดง> <sql>
+  local out; out="$(rec "$A_DOC" "$GA" "$SIDE" "$3" | tr '\n' ';')"
+  if grep -qF -- "$2" <<<"$out"; then ok "$1 → จับได้ ($2)"; else bad "$1" "ไม่ถูกจับ ผลคือ: ${out:-ผ่านหมด}"; fi
+}
+tamper "ลูกค้าเบอร์โทรเพี้ยน" "ลูกค้า — checksum" "update $S.customers set phone='999' where garage_id='$GA' and legacy_id='c1';"
+tamper "ลูกค้าหายหนึ่งราย" "ลูกค้า — จำนวน" "update $S.jobs set customer_id=null where garage_id='$GA' and customer_id=(select customer_id from $S.customers where garage_id='$GA' and legacy_id='c2'); delete from $S.customers where garage_id='$GA' and legacy_id='c2';"
+tamper "ใบงานหาย" "ใบงาน (ฟิลด์หลัก) — จำนวน" "delete from $S.jobs where garage_id='$GA' and legacy_id='j2';"
+tamper "ยอดค่าอะไหล่เพี้ยน" "ใบงาน (ฟิลด์หลัก) — checksum" "update $S.jobs set cost_parts=cost_parts+1 where garage_id='$GA' and legacy_id='j1';"
+tamper "ยอดชำระรวมเพี้ยน" "ยอดเงินรวม (ใบงาน + งวดผ่อน + ค่าใช้จ่าย + เคลม) — checksum" "update $S.jobs set paid_amount=paid_amount+5 where garage_id='$GA' and legacy_id='j1';"
+tamper "สถานะใบงานเพี้ยน" "ใบงาน (ฟิลด์หลัก) — checksum" "update $S.jobs set status='cancelled' where garage_id='$GA' and legacy_id='j1';"
+tamper "ใบงานชี้ลูกค้าผิดคน" "ใบงาน: ผูกลูกค้า/รถ — checksum" "update $S.jobs set customer_id=(select customer_id from $S.customers where garage_id='$GA' and legacy_id='c2') where garage_id='$GA' and legacy_id='j1';"
+tamper "ฟิลด์เสริม extra เพี้ยน" "ใบงาน (ใบรับรถ intake + ฟิลด์เสริม extra) — checksum" "update $S.jobs set extra='{}' where garage_id='$GA' and legacy_id='j1';"
+tamper "งานในใบงานหาย" "งานในใบงาน (workLines) — จำนวน" "delete from $S.job_work_lines where garage_id='$GA';"
+tamper "เคลมหาย" "เคลมประกัน — จำนวน" "delete from $S.claims where garage_id='$GA';"
+tamper "รายการเคลมหนึ่งบรรทัดหาย" "รายการเคลม (claim lines) — จำนวน" "delete from $S.claim_lines where garage_id='$GA' and line_no=1;"
+tamper "ความเสียหายหาย" "ความเสียหาย (damages) — จำนวน" "delete from $S.job_damages where garage_id='$GA';"
+tamper "ค่าแรงเพี้ยน" "ค่าแรงตามแผนก (laborLines) — checksum" "update $S.job_labor_lines set amount=amount+1 where garage_id='$GA';"
+tamper "อะไหล่ในใบงานหาย" "รายการอะไหล่ (partLines/cashLines) — จำนวน" "delete from $S.job_part_lines where garage_id='$GA';"
+tamper "รายการ QC เพี้ยน" "รายการ QC — checksum" "update $S.job_qc_items set result='fail' where garage_id='$GA';"
+tamper "งวดผ่อนเพี้ยน" "งวดผ่อน (installments) — checksum" "update $S.job_installments set amount=amount+1 where garage_id='$GA';"
+tamper "ค่าใช้จ่ายหาย" "ค่าใช้จ่าย/เงินพิเศษ (charges, extras, oldDamages) — จำนวน" "delete from $S.job_money_notes where garage_id='$GA';"
+tamper "รูปหาย" "รูปภาพ (ทุกอัลบั้ม) — จำนวน" "delete from $S.job_photos where garage_id='$GA' and album='intake';"
+tamper "รูปชี้ไฟล์ผิด" "รูปภาพ (ทุกอัลบั้ม) — checksum" "update $S.job_photos set ref='media:zzzz' where garage_id='$GA' and album='intake' and position=1;"
+tamper "เอกสารแนบหาย" "เอกสารแนบ (job docs) — จำนวน" "delete from $S.job_documents where garage_id='$GA';"
+tamper "เอกสารพิมพ์หาย" "เอกสารพิมพ์ 4 แบบ (รับรถ/ใบ Job/ใบแจ้งหนี้/ใบเสนอราคา: ชุดคีย์ต่อใบงาน) — จำนวน" "delete from $S.job_print_docs where garage_id='$GA' and doc_type='quote';"
+tamper "เลขที่ใบแจ้งหนี้หาย" "เลขที่เอกสาร ใบแจ้งหนี้/ใบเสนอราคา (เลขที่ไม่ซ้ำทั้งหมดต้องยังอยู่) — จำนวน" "update $S.job_print_docs set doc_no='' where garage_id='$GA' and doc_type='invoice' and doc_no<>'';"
+tamper "สต็อกคงเหลือเพี้ยน" "สต็อก: รายการ (ชื่อ/หน่วย/คงเหลือ/ขั้นต่ำ/ต้นทุน/ที่เก็บ/SKU) — checksum" "update $S.stock_items set qty=qty+1 where garage_id='$GA' and legacy_id='s1';"
+tamper "สต็อกหายหนึ่งรายการ" "สต็อก: รายการ (ชื่อ/หน่วย/คงเหลือ/ขั้นต่ำ/ต้นทุน/ที่เก็บ/SKU) — จำนวน" "delete from $S.stock_items where garage_id='$GA' and legacy_id='s2';"
+tamper "การเคลื่อนไหวสต็อกหาย" "สต็อก: การเคลื่อนไหว (รับเข้า/ตัด/ปรับ + ผูกใบงาน) — จำนวน" "delete from $S.stock_moves where garage_id='$GA' and legacy_id='m1';"
+tamper "การตัดสต็อกหลุดจากใบงาน" "สต็อก: การเคลื่อนไหว (รับเข้า/ตัด/ปรับ + ผูกใบงาน) — checksum" "update $S.stock_moves set job_id=null where garage_id='$GA' and legacy_id='m2';"
+tamper "บัญชีดำหาย" "บัญชีดำ — จำนวน" "delete from $S.blacklist_entries where garage_id='$GA';"
+tamper "พนักงานหาย" "พนักงาน + บทบาท — จำนวน" "delete from $S.staff where garage_id='$GA' and display_name='ช่างเอ';"
+tamper "บทบาทพนักงานเพี้ยน" "พนักงาน + บทบาท — checksum" "update $S.staff set roles='{viewer}' where garage_id='$GA' and display_name='ช่างเอ';"
+tamper "หัวเอกสารเพี้ยน" "ตั้งค่าอู่ (หัวเอกสาร + รายการ QC) — checksum" "update $S.garage_settings set doc_settings='{}' where garage_id='$GA';"
+tamper "ตั้งค่าแจ้งเตือนเพี้ยน" "ตั้งค่าแจ้งเตือน — checksum" "update $S.notification_settings set alert_lead_days=9 where garage_id='$GA' and user_id is null;"
+tamper "บริษัทประกันหาย" "บริษัทประกัน — จำนวน" "delete from $S.insurers where garage_id='$GA';"
+tamper "ยี่ห้อรถเพี้ยน" "ยี่ห้อรถ — checksum" "update $S.car_brands set name=name||'x' where garage_id='$GA';"
+tamper "อะไหล่มาตรฐานหาย" "รายการอะไหล่มาตรฐาน — จำนวน" "delete from $S.part_catalog where garage_id='$GA';"
+tamper "ไฟล์ media หนึ่งรายการหาย" "ไฟล์รูป media (ref → path ใหม่ garages/<id>/media/) — จำนวน" "delete from $S.media where garage_id='$GA' and legacy_ref=(select min(legacy_ref) from $S.media where garage_id='$GA');"
+tamper "path ของ media ชี้ผิดที่" "ไฟล์รูป media (ref → path ใหม่ garages/<id>/media/) — checksum" "update $S.media set storage_path=storage_path||'.bak' where garage_id='$GA';"
+tamper "รูปหลุดจาก media (ไม่ผูก)" "รูป/เอกสารที่ยังไม่ผูกไฟล์ media ทั้งที่เป็น media: (ต้องเป็น 0)" "update $S.job_photos set media_id=null where garage_id='$GA' and ref like 'media:%';"
+tamper "ประวัติแก้ไขหาย" "ไฟล์ข้างเคียง: ประวัติแก้ไขใบงาน — จำนวน" "delete from $S.job_history where garage_id='$GA';"
+tamper "เครื่องที่ผูกชื่อหาย" "ไฟล์ข้างเคียง: เครื่องที่ผูกชื่อ (device seats) — จำนวน" "delete from $S.device_seats where garage_id='$GA';"
+tamper "ชื่ออู่/เลขภาษีเพี้ยน" "อู่: ชื่อ/โทร/ที่อยู่/เลขภาษี/ownerKey/ป้ายสาขา — checksum" "update $S.garages set tax_id='1' where garage_id='$GA';"
+tamper "มี payments โผล่ที่ import ไม่ได้สร้าง" "ตารางรับเงิน payments" "insert into $S.payments (garage_id, branch_id, amount) values ('$GA', '$HA', 1);"
+expect_str "reconcile อู่ A ยังตรงหลังจำลองข้อมูลเพี้ยน (rollback แล้ว)" "$(rec "$A_DOC" "$GA" "$SIDE" | tr '\n' ';')" ""
+unset ACCEPT
+
 echo "== 3) FK ข้ามอู่ / ข้ามสาขา"
 JA="$(val "select job_id from $S.jobs where garage_id='$GA' and legacy_id='j1'")"; JB="$(val "select job_id from $S.jobs where garage_id='$GB' and legacy_id='j1'")"
 CB="$(val "select customer_id from $S.customers where garage_id='$GB' and legacy_id='c1'")"
@@ -157,6 +224,7 @@ echo "== 5) RLS: สมาชิก + อู่ที่เลือก"
 OA=00000000-0000-4000-8000-0000000000a1; OB=00000000-0000-4000-8000-0000000000b1; MULTI=00000000-0000-4000-8000-0000000000c1
 MECH=00000000-0000-4000-8000-0000000000d1; VIEW=00000000-0000-4000-8000-0000000000e1; BR2=00000000-0000-4000-8000-0000000000f1
 ADV=00000000-0000-4000-8000-0000000000a2; ACC=00000000-0000-4000-8000-0000000000a3; NOBODY=00000000-0000-4000-8000-000000000099
+PADM=00000000-0000-4000-8000-0000000000aa; PADM2=00000000-0000-4000-8000-0000000000ab; CON=00000000-0000-4000-8000-0000000000a4; QCI=00000000-0000-4000-8000-0000000000a5; CRE=00000000-0000-4000-8000-0000000000a6; NEWOWN=00000000-0000-4000-8000-0000000000a7
 q -c "update $S.app_users set auth_user_id='$OA' where email='owner-a@example.test'; update $S.app_users set auth_user_id='$OB' where email='owner-b@example.test';
   select $S.ensure_app_user('$MULTI', 'Multi@Example.test'); select $S.ensure_app_user('$MECH', 'mech@example.test');
   select $S.ensure_app_user('$VIEW', 'viewer@example.test'); select $S.ensure_app_user('$BR2', 'branch2@example.test');
@@ -168,7 +236,13 @@ q -c "update $S.app_users set auth_user_id='$OA' where email='owner-a@example.te
   insert into $S.memberships (garage_id, user_id, role) select '$GA', user_id, 'viewer' from $S.app_users where email='viewer@example.test';
   insert into $S.memberships (garage_id, user_id, branch_id, role) select '$GA', user_id, '$A2', 'manager' from $S.app_users where email='branch2@example.test';
   insert into $S.memberships (garage_id, user_id, role) select '$GA', user_id, 'advisor' from $S.app_users where email='adv@example.test';
-  insert into $S.memberships (garage_id, user_id, role) select '$GA', user_id, 'accountant' from $S.app_users where email='acc@example.test';" >/dev/null 2>&1 \
+  insert into $S.memberships (garage_id, user_id, role) select '$GA', user_id, 'accountant' from $S.app_users where email='acc@example.test';
+  select $S.ensure_app_user('$CON', 'con@example.test'); select $S.ensure_app_user('$QCI', 'qci@example.test'); select $S.ensure_app_user('$CRE', 'cre@example.test');
+  insert into $S.memberships (garage_id, user_id, role) select '$GA', user_id, 'contractor' from $S.app_users where email='con@example.test';
+  insert into $S.memberships (garage_id, user_id, role) select '$GA', user_id, 'qc_inspector' from $S.app_users where email='qci@example.test';
+  insert into $S.memberships (garage_id, user_id, role) select '$GA', user_id, 'creator' from $S.app_users where email='cre@example.test';
+  select $S.ensure_app_user('$PADM', 'padmin@example.test'); select $S.grant_platform_admin('padmin@example.test', 'เจ้าของระบบ (ทดสอบ)');
+  select $S.ensure_app_user('$PADM2', 'padmin2@example.test'); select $S.ensure_app_user('$NEWOWN', 'newowner@example.test');" >/dev/null 2>&1 \
   && ok "สร้างผู้ใช้/สิทธิ์สมมติ" || bad "สร้างผู้ใช้/สิทธิ์สมมติ" "$(q -c "select 1" 2>&1)"
 expect_eq "ensure_app_user เก็บอีเมลตัวเล็ก" "select count(*) from $S.app_users where email='multi@example.test'" "1"
 expect_eq "เจ้าของ A เลือกอู่ A เห็นใบงาน A ทั้งหมด" "$(as_sql $OA $GA "select count(*) from $S.jobs")" "4"
@@ -197,6 +271,31 @@ expect_eq "ช่างเห็นเคลม/รายการเคลม�
 expect_eq "ช่างไม่เห็นรายการลูกของงานอื่น" "$(as_sql $MECH $GA "select count(*) from $S.job_installments")" "0"
 expect_eq "ช่างแก้ใบงานไม่ได้ (0 แถว)" "$(as_sql $MECH $GA "with u as (update $S.jobs set notes='x' returning 1) select count(*) from u")" "0"
 expect_eq "ช่างไม่เห็นเงิน" "$(as_sql $MECH $GA "select count(*) from $S.payments")" "0"
+echo "== 5b) สต็อก: ช่าง/ผู้รับเหมา/บัญชี/QC/creator ห้ามแตะทั้งอ่านและเขียน (owner, manager, advisor เท่านั้น; viewer อ่านได้อย่างเดียว)"
+STOCK_ITEMS="$(val "select count(*) from $S.stock_items where garage_id='$GA'")"; STOCK_MOVES="$(val "select count(*) from $S.stock_moves where garage_id='$GA'")"
+expect_eq "(ฐานข้อมูลมีสต็อกจริงให้ลอง: รายการ>0 การเคลื่อนไหว>0)" "select ($STOCK_ITEMS > 0 and $STOCK_MOVES > 0)" "t"
+expect_eq "เจ้าของอ่านสต็อกได้ครบ" "$(as_sql $OA $GA "select (select count(*) from $S.stock_items)||'/'||(select count(*) from $S.stock_moves)")" "$STOCK_ITEMS/$STOCK_MOVES"
+expect_eq "เสมียน (advisor) อ่านสต็อกได้ครบ" "$(as_sql $ADV $GA "select (select count(*) from $S.stock_items)||'/'||(select count(*) from $S.stock_moves)")" "$STOCK_ITEMS/$STOCK_MOVES"
+expect_eq "viewer อ่านสต็อกได้ (อ่านอย่างเดียว)" "$(as_sql $VIEW $GA "select (select count(*) from $S.stock_items)||'/'||(select count(*) from $S.stock_moves)")" "$STOCK_ITEMS/$STOCK_MOVES"
+for who in MECH CON ACC QCI CRE; do
+  case $who in MECH) u=$MECH; n="ช่าง";; CON) u=$CON; n="ผู้รับเหมา";; ACC) u=$ACC; n="บัญชี";; QCI) u=$QCI; n="ตรวจ QC";; CRE) u=$CRE; n="creator";; esac
+  expect_eq "$n อ่านรายการสต็อกไม่ได้ (0 แถว)" "$(as_sql $u $GA "select count(*) from $S.stock_items")" "0"
+  expect_eq "$n อ่านการเคลื่อนไหว/ตัดสต็อกไม่ได้ (0 แถว)" "$(as_sql $u $GA "select count(*) from $S.stock_moves")" "0"
+  expect_fail "$n เพิ่มรายการสต็อกไม่ได้" "$(as_sql $u $GA "insert into $S.stock_items (garage_id, branch_id, name) values ('$GA', '$HA', 'แอบเพิ่ม')")" "row-level security"
+  expect_fail "$n ตัดสต็อก/รับเข้าไม่ได้" "$(as_sql $u $GA "insert into $S.stock_moves (garage_id, branch_id, item_id, kind, qty) values ('$GA', '$HA', '$IA', 'out', 1)")" "row-level security"
+  expect_eq "$n แก้สต็อกไม่ได้ (0 แถว)" "$(as_sql $u $GA "with u as (update $S.stock_items set qty=0 returning 1) select count(*) from u")" "0"
+  expect_eq "$n ลบสต็อกไม่ได้ (0 แถว)" "$(as_sql $u $GA "with d as (delete from $S.stock_moves returning 1) select count(*) from d")" "0"
+done
+expect_eq "ช่างยังเห็นใบงานที่ตัวเองได้รับ (ค่า default อื่นไม่เปลี่ยน)" "$(as_sql $MECH $GA "select string_agg(legacy_id, ',') from $S.jobs")" "j1"
+expect_eq "ช่างเห็นใบงานที่มีการตัดสต็อก แต่ไม่เห็นรายการตัดสต็อกของใบงานนั้น" "$(as_sql $MECH $GA "select (select count(*) from $S.jobs where legacy_id='j1')||'/'||(select count(*) from $S.stock_moves where job_id='$JA')")" "1/0"
+expect_fail "viewer เพิ่มรายการสต็อกไม่ได้" "$(as_sql $VIEW $GA "insert into $S.stock_items (garage_id, branch_id, name) values ('$GA', '$HA', 'x')")" "row-level security"
+expect_fail "viewer ตัดสต็อกไม่ได้" "$(as_sql $VIEW $GA "insert into $S.stock_moves (garage_id, branch_id, item_id, kind, qty) values ('$GA', '$HA', '$IA', 'out', 1)")" "row-level security"
+expect_eq "viewer แก้/ลบสต็อกไม่ได้ (0 แถว)" "$(as_sql $VIEW $GA "with u as (update $S.stock_items set qty=0 returning 1), d as (delete from $S.stock_moves returning 1) select (select count(*) from u)||'/'||(select count(*) from d)")" "0/0"
+expect_ok "เสมียนเพิ่มรายการสต็อกได้" "$(as_sql $ADV $GA "insert into $S.stock_items (garage_id, branch_id, name, sku) values ('$GA', '$HA', 'ของใหม่ (เสมียน)', 'NEW-1')")"
+expect_ok "เสมียนตัดสต็อกผูกใบงานได้" "$(as_sql $ADV $GA "insert into $S.stock_moves (garage_id, branch_id, item_id, kind, qty, job_id) values ('$GA', '$HA', '$IA', 'out', 1, '$JA')")"
+expect_ok "เจ้าของแก้สต็อกได้" "$(as_sql $OA $GA "update $S.stock_items set min_qty=3 where item_id='$IA'")"
+expect_eq "ผู้จัดการสาขา 2 เห็นสต็อกเฉพาะสาขา 2" "$(as_sql $BR2 $GA "select count(*)||':'||count(*) filter (where branch_id='$A2') from $S.stock_items")" "1:1"
+q -c "delete from $S.stock_moves where garage_id='$GA' and note=''  and kind='out' and qty=1 and job_id='$JA' and legacy_id is null; delete from $S.stock_items where garage_id='$GA' and sku='NEW-1';" >/dev/null
 expect_eq "ผู้จัดการสาขา 2 เห็นเฉพาะใบงานสาขา 2" "$(as_sql $BR2 $GA "select count(*)||':'||count(*) filter (where branch_id='$A2') from $S.jobs")" "1:1"
 expect_eq "ผู้จัดการสาขา 2 เห็นลูกค้าทั้งอู่ (ใช้ร่วมทุกสาขา)" "$(as_sql $BR2 $GA "select count(*)>0 from $S.customers")" "t"
 expect_fail "ผู้จัดการสาขา 2 เปิดใบงานในสาขาหลักไม่ได้" "$(as_sql $BR2 $GA "insert into $S.jobs (garage_id, branch_id, job_no) values ('$GA', '$HA', 'BR-1')")" "row-level security"
@@ -215,11 +314,47 @@ expect_eq "advisor เห็นเฉพาะสิทธิ์ของตั�
 expect_fail "ลบเจ้าของคนสุดท้ายไม่ได้" "delete from $S.memberships where garage_id='$GB' and role='owner' and user_id=(select user_id from $S.app_users where email='owner-b@example.test') and false; update $S.memberships set active=false where garage_id='$GA' and role='owner'" "เจ้าของอย่างน้อยหนึ่งคน"
 expect_fail "สร้างอู่ด้วย insert ตรงไม่ได้" "$(as_sql $OA $GA "insert into $S.garages (slug, name) values ('hack', 'x')")" "permission denied"
 expect_eq "ลบอู่ผ่าน API ไม่ได้ (permission)" "$(as_sql $OA $GA "select has_table_privilege('$S.garages', 'delete')")" "f"
-NEWG="$(q -tAc "$(as_sql $ADV - "select $S.create_garage('adv-garage', 'อู่ใหม่ของที่ปรึกษา')")" 2>&1 | tail -1)"
-[[ "$NEWG" =~ ^[0-9a-f-]{36}$ ]] && ok "create_garage: ผู้ใช้สร้างอู่ของตัวเองได้" || bad "create_garage" "$NEWG"
-expect_eq "ผู้สร้างเป็น owner ของอู่ใหม่ + มีสาขาหลัก" "$(as_sql $ADV $NEWG "select (select role from $S.memberships where garage_id='$NEWG')||'/'||(select count(*) from $S.branches)")" "owner/1"
-expect_eq "อู่ใหม่ไม่เห็นข้อมูลอู่ A" "$(as_sql $ADV $NEWG "select count(*) from $S.jobs")" "0"
-expect_fail "create_garage ต้องล็อกอิน" "$(as_sql $NOBODY - "select $S.create_garage('nobody-g', 'x')")" "ต้องล็อกอิน"
+echo "== 5c) platform admin: เจ้าของระบบ/พีทเท่านั้นสร้างอู่ใหม่ได้"
+expect_fail "เสมียน (ไม่ใช่ platform admin) สร้างอู่ไม่ได้" "$(as_sql $ADV - "select $S.create_garage('adv-garage', 'อู่ใหม่ของที่ปรึกษา')")" "เฉพาะผู้ดูแลแพลตฟอร์ม"
+expect_fail "เจ้าของอู่เอง (owner ของ A) สร้างอู่ใหม่ไม่ได้" "$(as_sql $OA $GA "select $S.create_garage('oa-second', 'อู่ที่สองของเจ้าของ A')")" "เฉพาะผู้ดูแลแพลตฟอร์ม"
+expect_fail "ผู้ใช้หลายอู่ที่เป็น owner ของ B ก็สร้างอู่ไม่ได้" "$(as_sql $MULTI $GB "select $S.create_garage('multi-new', 'x')")" "เฉพาะผู้ดูแลแพลตฟอร์ม"
+expect_fail "สร้างอู่ด้วย insert ตรงไม่ได้ (แม้เป็น platform admin)" "$(as_sql $PADM - "insert into $S.garages (slug, name) values ('direct', 'x')")" "permission denied"
+expect_fail "ต้องล็อกอินถึงสร้างอู่ได้" "$(as_sql $NOBODY - "select $S.create_garage('nobody-g', 'x')")" "ต้องล็อกอิน"
+expect_eq "platform admin เห็นแถวตัวเองใน platform_admins" "$(as_sql $PADM - "select count(*) from $S.platform_admins")" "1"
+expect_eq "ผู้ใช้ทั่วไปเห็น platform_admins 0 แถว (ไม่รู้ว่าใครเป็นแอดมิน)" "$(as_sql $ADV - "select count(*) from $S.platform_admins")" "0"
+expect_eq "is_platform_admin: แอดมิน = t" "$(as_sql $PADM - "select $S.is_platform_admin()")" "t"
+expect_eq "is_platform_admin: เสมียน = f" "$(as_sql $ADV - "select $S.is_platform_admin()")" "f"
+expect_fail "ผู้ใช้ทั่วไปแต่งตั้งตัวเองเป็นแอดมินไม่ได้ (insert)" "$(as_sql $ADV - "insert into $S.platform_admins (user_id) select user_id from $S.app_users where email='adv@example.test'")" "permission denied"
+expect_fail "แอดมินเองก็เพิ่มแอดมินผ่าน API ไม่ได้ (ต้องทำฝั่งเซิร์ฟเวอร์)" "$(as_sql $PADM - "insert into $S.platform_admins (user_id) select user_id from $S.app_users where email='adv@example.test'")" "permission denied"
+NEWG="$(q -tAc "$(as_sql $PADM - "select $S.create_garage('admin-garage', 'อู่ของแอดมิน')")" 2>&1 | tail -1)"
+[[ "$NEWG" =~ ^[0-9a-f-]{36}$ ]] && ok "create_garage: platform admin สร้างอู่ได้" || bad "create_garage (platform admin)" "$NEWG"
+expect_eq "แอดมินที่สร้างให้ตัวเองเป็น owner ของอู่ใหม่ + มีสาขาหลัก" "$(as_sql $PADM $NEWG "select (select role from $S.memberships where garage_id='$NEWG')||'/'||(select count(*) from $S.branches)")" "owner/1"
+NEWG2="$(q -tAc "$(as_sql $PADM - "select $S.create_garage('for-someone', 'อู่ที่สร้างให้เจ้าของใหม่', 'HQ', 'สำนักงานใหญ่', 'NewOwner@Example.test')")" 2>&1 | tail -1)"
+[[ "$NEWG2" =~ ^[0-9a-f-]{36}$ ]] && ok "create_garage: แอดมินสร้างอู่ให้เจ้าของอื่นได้ (ระบุอีเมล)" || bad "create_garage ให้เจ้าของอื่น" "$NEWG2"
+expect_eq "เจ้าของใหม่ได้ owner ของอู่นั้น (อีเมลตัวพิมพ์เล็ก)" "select u.email||':'||m.role from $S.memberships m join $S.app_users u using (user_id) where m.garage_id='$NEWG2'" "newowner@example.test:owner"
+expect_eq "แอดมินที่สร้างให้คนอื่น ไม่ได้สิทธิ์ในอู่นั้น (เห็นข้อมูล 0)" "$(as_sql $PADM $NEWG2 "select (select count(*) from $S.branches)||'/'||(select count(*) from $S.garage_settings)||'/'||(select count(*) from $S.memberships where garage_id='$NEWG2')")" "0/0/0"
+expect_eq "แอดมินไม่เห็นข้อมูลอู่ A (ไม่ใช่สมาชิก)" "$(as_sql $PADM $GA "select (select count(*) from $S.jobs)||'/'||(select count(*) from $S.customers)||'/'||(select count(*) from $S.stock_items)")" "0/0/0"
+expect_eq "อู่ใหม่ไม่เห็นข้อมูลอู่ A" "$(as_sql $PADM $NEWG "select count(*) from $S.jobs")" "0"
+expect_fail "slug ซ้ำสร้างไม่ได้" "$(as_sql $PADM - "select $S.create_garage('garage-a', 'ซ้ำ')")" "duplicate key"
+expect_eq "แอดมินดูรายชื่ออู่ทั้งแพลตฟอร์มได้ (ชื่อ/สถานะ/เจ้าของ)" "$(as_sql $PADM - "select string_agg(slug, ',' order by slug) from $S.platform_list_garages()")" "admin-garage,for-someone,garage-a,garage-b"
+expect_fail "ผู้ใช้ทั่วไปดูรายชื่ออู่ทั้งแพลตฟอร์มไม่ได้" "$(as_sql $ADV - "select * from $S.platform_list_garages()")" "เฉพาะผู้ดูแลแพลตฟอร์ม"
+expect_ok "แอดมินระงับอู่ได้" "$(as_sql $PADM - "select $S.platform_set_garage_status('$NEWG2', 'suspended')")"
+expect_eq "อู่ที่ถูกระงับ: เจ้าของใหม่เห็น 0" "$(as_sql $NEWOWN $NEWG2 "select count(*) from $S.branches")" "0"
+expect_ok "แอดมินเปิดอู่กลับได้" "$(as_sql $PADM - "select $S.platform_set_garage_status('$NEWG2', 'active')")"
+expect_fail "ผู้ใช้ทั่วไประงับอู่ไม่ได้" "$(as_sql $OA $GA "select $S.platform_set_garage_status('$GA', 'suspended')")" "เฉพาะผู้ดูแลแพลตฟอร์ม"
+expect_ok "เจ้าของอู่ที่แอดมินสร้างให้เพิ่มสาขาของตัวเองได้" "$(as_sql $NEWOWN $NEWG2 "insert into $S.branches (garage_id, code, name) values ('$NEWG2', 'B2', 'สาขา 2')")"
+expect_ok "เจ้าของอู่เพิ่มพนักงานในอู่ตัวเองได้" "$(as_sql $NEWOWN $NEWG2 "insert into $S.staff (garage_id, display_name, roles) values ('$NEWG2', 'ช่างใหม่', '{mechanic}')")"
+CREU="$(val "select user_id from $S.app_users where email='cre@example.test'")"
+expect_ok "เจ้าของอู่เพิ่มสิทธิ์สมาชิกในอู่ตัวเองได้ (รู้ user_id จากระบบเชิญ)" "$(as_sql $NEWOWN $NEWG2 "insert into $S.memberships (garage_id, user_id, role) values ('$NEWG2', '$CREU', 'advisor')")"
+expect_eq "เจ้าของอู่ค้นรายชื่อผู้ใช้ของอู่อื่นไม่ได้ (เห็นแค่ตัวเองและคนในอู่)" "$(as_sql $NEWOWN $NEWG2 "select count(*) from $S.app_users where email in ('adv@example.test','mech@example.test')")" "0"
+expect_eq "เจ้าของอู่ที่เพิ่มสิทธิ์ ไม่กระทบอู่อื่นของคนนั้น (cre ยังเป็น creator ของ A)" "select string_agg(garage_id::text||':'||role, ',' order by role) from $S.memberships m join $S.app_users u using (user_id) where u.email='cre@example.test'" "$NEWG2:advisor,$GA:creator"
+expect_fail "เจ้าของอู่ไม่แต่งตั้ง platform admin ได้" "$(as_sql $NEWOWN $NEWG2 "update $S.app_users set display_name='x' where false; insert into $S.platform_admins (user_id) values ($S.current_user_id())")" "permission denied"
+expect_fail "ถอน platform admin คนสุดท้ายไม่ได้" "select $S.revoke_platform_admin('padmin@example.test')" "อย่างน้อยหนึ่งคน"
+q -c "select $S.grant_platform_admin('padmin2@example.test', 'พีท (ทดสอบ)')" >/dev/null
+expect_ok "ถอน platform admin เมื่อยังมีคนอื่นได้" "select $S.revoke_platform_admin('padmin2@example.test')"
+q -c "update $S.app_users set disabled_at=now() where email='padmin@example.test'" >/dev/null
+expect_fail "แอดมินที่ถูกปิดบัญชีสร้างอู่ไม่ได้" "$(as_sql $PADM - "select $S.create_garage('disabled-admin-g', 'x')")" "ต้องล็อกอิน"
+q -c "update $S.app_users set disabled_at=null where email='padmin@example.test'" >/dev/null
 expect_eq "next_doc_no ออกเลขต่อสาขา" "$(as_sql $OA $GA "select $S.next_doc_no('$GA', '$HA', 'job', 'OP-2612-')")" "OP-2612-003"
 expect_eq "next_doc_no สาขา 2 เริ่มใหม่" "$(as_sql $OA $GA "select $S.next_doc_no('$GA', '$A2', 'job', 'OP-2612-')")" "OP-2612-001"
 expect_eq "next_doc_no อู่ B แยกจาก A" "$(as_sql $OB $GB "select $S.next_doc_no('$GB', '$HB', 'job', 'OP-2612-')")" "OP-2612-003"
@@ -250,7 +385,7 @@ BB2="$(imp "$B_DOC" garage-b owner-b@example.test)"
 
 echo "== 7) rollback ทั้ง schema"
 file_fail "rollback หยุดเมื่อมีข้อมูล" "$rb/20261205090000_auprom_mt_dev.sql" "rollback หยุด"
-expect_eq "rollback ที่หยุดไม่ลบอะไร" "select count(*) from $S.garages" "3"
+expect_eq "rollback ที่หยุดไม่ลบอะไร" "select count(*) from $S.garages" "4"
 sed "s/'auprom_mt.rollback_confirm', 'no'/'auprom_mt.rollback_confirm', 'yes'/" "$rb/20261205090000_auprom_mt_dev.sql" > "$tmp/rb_yes.sql"
 file_ok "rollback (ยืนยัน yes) สำเร็จ" "$tmp/rb_yes.sql"
 expect_eq "schema หายแล้ว" "select count(*) from pg_namespace where nspname='$S'" "0"
@@ -265,6 +400,68 @@ file_ok "SQL จาก mt-import-sql.mjs รันได้ (end-to-end)" "$tmp/
 expect_eq "import ผ่าน CLI ได้ข้อมูลครบ" "select count(*) from $S.jobs j join $S.garages g using (garage_id) where g.slug='garage-b'" "2"
 file_ok "ติดตั้ง schema test (auprom_mt_test) แยกได้ในฐานเดียวกัน" "$mig/20261205090000_auprom_mt_test.sql"
 expect_eq "สอง schema ไม่ปนกัน" "select (select count(*) from auprom_mt_test.garages)||'/'||(select count(*) from $S.garages)" "0/2"
+
+echo "== 9) ซ้อมการย้ายด้วยข้อมูลรูปร่างเหมือนระบบจริง (สังเคราะห์ ~80 ใบงาน): dry-run → import ตรวจครบ → คัดลอกรูป → verify"
+SHP="$tmp/shaped"; SKEY="email:shaped-owner@example.test"; MIGRATE="$root/scripts/mt-migrate.mjs"
+node "$root/scripts/gen-shaped-fixture.mjs" --out "$SHP" --owner-key "$SKEY" --jobs 80 >"$tmp/shaped.info" 2>&1 && ok "สร้างข้อมูลสังเคราะห์รูปร่างระบบจริง" || bad "gen-shaped-fixture" "$(cat "$tmp/shaped.info")"
+LEGACY_KEY="$(sed -n 's/.*"legacyKey":"\([^"]*\)".*/\1/p' "$tmp/shaped.info")"
+node "$MIGRATE" export --root "$SHP" --owner-key "$SKEY" --out-doc "$tmp/sh-doc.json" --out-side "$tmp/sh-side.json" >"$tmp/sh-export.info" 2>&1 && ok "export garage.json + ประวัติ + เครื่อง จากโฟลเดอร์สำเนา" || bad "export" "$(cat "$tmp/sh-export.info")"
+G0="$(val "select count(*) from $S.garages")"
+node "$MIGRATE" sql --root "$SHP" --owner-key "$SKEY" --slug shaped --owner-email Shaped-Owner@Example.test --mode dry-run >"$tmp/sh-dry.sql" 2>&1 || bad "สร้าง SQL dry-run" "$(cat "$tmp/sh-dry.sql")"
+out="$(q -f "$tmp/sh-dry.sql" 2>&1)"
+if grep -q "DRY RUN" <<<"$out" && ! grep -q "FAIL" <<<"$out" && grep -q "ไม่ตรง 0 ข้อ" <<<"$out"; then ok "dry-run: ตรวจทุกข้อผ่าน ($(grep -c 'OK  ' <<<"$out") ข้อ) และไม่มีข้อ FAIL"; else bad "dry-run" "$(grep -E 'FAIL|ERROR|ไม่ตรง' <<<"$out" | head -5)"; fi
+expect_eq "dry-run ไม่ทิ้งข้อมูลใด (จำนวนอู่เท่าเดิม, ไม่มี app_user ใหม่)" "select (select count(*) from $S.garages)||'/'||(select count(*) from $S.app_users where email='shaped-owner@example.test')" "$G0/0"
+node "$MIGRATE" sql --root "$SHP" --owner-key "$SKEY" --slug shaped --owner-email Shaped-Owner@Example.test --mode import >"$tmp/sh-import.sql" 2>&1 || bad "สร้าง SQL import" "$(cat "$tmp/sh-import.sql")"
+out="$(q -f "$tmp/sh-import.sql" 2>&1)"
+SG="$(sed -n 's/.*garage_id=\([0-9a-f-]\{36\}\).*/\1/p' <<<"$out" | head -1)"
+if [[ "$SG" =~ ^[0-9a-f-]{36}$ ]] && ! grep -q "FAIL\|ERROR" <<<"$out"; then ok "import โหมดตรวจ: commit เมื่อตรงทุกข้อ"; else bad "import โหมดตรวจ" "$(grep -E 'FAIL|ERROR' <<<"$out" | head -5)"; fi
+expect_eq "ข้อมูลเข้าครบ: ใบงาน/ลูกค้า/สต็อก/การเคลื่อนไหว/เคลม" "select (select count(*) from $S.jobs where garage_id='$SG')||'/'||(select count(*) from $S.customers where garage_id='$SG')||'/'||(select count(*) from $S.stock_items where garage_id='$SG')||'/'||(select count(*) from $S.stock_moves where garage_id='$SG')||'/'||(select count(*) > 0 from $S.claims where garage_id='$SG')" "80/60/40/$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).shop.stockMoves.length)' "$tmp/sh-doc.json")/true"
+expect_eq "เลขใบงานซ้ำ 1 ใบติดธง และยังย้ายมาครบ" "select count(*) from $S.jobs where garage_id='$SG' and duplicate_flag" "1"
+expect_str "reconcile หลัง import (เข้มงวด ไม่ยอมรับการข้าม): ตรงทุกข้อ" "$(ACCEPT=false recf "$tmp/sh-doc.json" "$SG" "$tmp/sh-side.json" | tr '\n' ';')" ""
+shtamper() { local out; out="$(ACCEPT=false recf "$tmp/sh-doc.json" "$SG" "$tmp/sh-side.json" "$3" | tr '\n' ';')"; if grep -qF -- "$2" <<<"$out"; then ok "ข้อมูลจริงรูปร่างเดียวกัน: $1 → จับได้"; else bad "$1" "ไม่ถูกจับ: ${out:-ผ่านหมด}"; fi; }
+shtamper "รายการเคลมหายหนึ่งบรรทัด" "รายการเคลม (claim lines) — จำนวน" "delete from $S.claim_lines where garage_id='$SG' and ctid=(select ctid from $S.claim_lines where garage_id='$SG' limit 1);"
+shtamper "ยอดจ่ายใบงานเพี้ยน 1 บาท" "ยอดเงินรวม (ใบงาน + งวดผ่อน + ค่าใช้จ่าย + เคลม) — checksum" "update $S.jobs set paid_amount=paid_amount+1 where ctid=(select ctid from $S.jobs where garage_id='$SG' and paid_amount>0 limit 1);"
+shtamper "การตัดสต็อกหนึ่งรายการหาย" "สต็อก: การเคลื่อนไหว (รับเข้า/ตัด/ปรับ + ผูกใบงาน) — จำนวน" "delete from $S.stock_moves where garage_id='$SG' and ctid=(select ctid from $S.stock_moves where garage_id='$SG' and kind='out' limit 1);"
+shtamper "ข้อมูล EMCS ของเคลมเพี้ยน" "เคลมประกัน — checksum" "update $S.claims set emcs='{}' where ctid=(select ctid from $S.claims where garage_id='$SG' and emcs <> '{}'::jsonb limit 1);"
+shtamper "รูปหนึ่งรูปหาย" "รูปภาพ (ทุกอัลบั้ม) — จำนวน" "delete from $S.job_photos where garage_id='$SG' and ctid=(select ctid from $S.job_photos where garage_id='$SG' limit 1);"
+shtamper "ใบแจ้งหนี้หายหนึ่งใบ" "เอกสารพิมพ์ 4 แบบ (รับรถ/ใบ Job/ใบแจ้งหนี้/ใบเสนอราคา: ชุดคีย์ต่อใบงาน) — จำนวน" "delete from $S.job_print_docs where garage_id='$SG' and ctid=(select ctid from $S.job_print_docs where garage_id='$SG' and doc_type='invoice' limit 1);"
+shtamper "ผู้รับผิดชอบ/บทบาทพนักงานหาย" "พนักงาน + บทบาท — จำนวน" "delete from $S.job_assignments where garage_id='$SG'; delete from $S.staff where garage_id='$SG' and display_name='ช่างตัวอย่าง 1';"
+# ── รูป: คัดลอกจริงบนสำเนาโฟลเดอร์ ──
+q -tA -c "select coalesce(json_agg(json_build_object('legacy_ref', legacy_ref, 'storage_path', storage_path)), '[]'::json) from $S.media where garage_id='$SG'" > "$tmp/sh-rows.json"
+NROWS="$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).length)' "$tmp/sh-rows.json")"
+tree_sum() { (cd "$SHP" && find shops -type f | sort | xargs sha256sum | sha256sum | cut -c1-16); }
+SUM0="$(tree_sum)"
+MARGS=(--root "$SHP" --owner-key "$SKEY" --garage-id "$SG" --legacy-key "$LEGACY_KEY")
+node "$MIGRATE" media "${MARGS[@]}" >"$tmp/sh-media-dry.json" 2>&1 && ok "คัดลอกรูป dry-run สำเร็จ" || bad "media dry-run" "$(cat "$tmp/sh-media-dry.json")"
+expect_str "dry-run: แผนคัดลอกเท่าจำนวนแถว media ($NROWS) และยังไม่เขียนอะไร" "$(node -e 'const r=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); console.log(r.plan.toCopy+"/"+r.report.copied+"/"+r.report.dryRun)' "$tmp/sh-media-dry.json")" "$NROWS/0/true"
+[ ! -d "$SHP/garages" ] && ok "dry-run ไม่สร้างโฟลเดอร์ปลายทาง" || bad "dry-run" "มีโฟลเดอร์ garages/"
+node "$MIGRATE" media-verify "${MARGS[@]}" --rows "$tmp/sh-rows.json" >"$tmp/sh-verify0.json" 2>&1 && bad "verify ก่อนคัดลอกต้องไม่ผ่าน" "ผ่าน" || ok "verify ก่อนคัดลอก: ไม่ผ่าน (ถูกต้อง)"
+node "$MIGRATE" media "${MARGS[@]}" --execute yes >"$tmp/sh-media-run.json" 2>&1 && ok "คัดลอกรูปจริง (บนสำเนา) สำเร็จ" || bad "media execute" "$(cat "$tmp/sh-media-run.json")"
+expect_str "คัดลอกและอ่านกลับตรงครบ $NROWS ไฟล์" "$(node -e 'const r=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); console.log(r.report.copied+"/"+r.report.verified+"/"+r.report.ok)' "$tmp/sh-media-run.json")" "$NROWS/$NROWS/true"
+expect_str "ต้นทาง shops/ ไม่ถูกแตะแม้ไบต์เดียว (checksum ทั้งโฟลเดอร์เท่าเดิม)" "$(tree_sum)" "$SUM0"
+expect_str "จำนวนไฟล์ปลายทาง = จำนวนแถว media" "$(find "$SHP/garages/$SG/media" -type f | wc -l | tr -d ' ')" "$NROWS"
+node "$MIGRATE" media-verify "${MARGS[@]}" --rows "$tmp/sh-rows.json" >"$tmp/sh-verify1.json" 2>&1 && ok "verify หลังคัดลอก: ผ่านทุกไฟล์ (path ในตาราง = path ที่คำนวณ = ไฟล์จริง)" || bad "verify หลังคัดลอก" "$(head -c 600 "$tmp/sh-verify1.json")"
+node "$MIGRATE" media "${MARGS[@]}" --execute yes >"$tmp/sh-media-run2.json" 2>&1
+expect_str "คัดลอกซ้ำ: ไม่คัดลอกอีก (idempotent)" "$(node -e 'const r=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); console.log(r.report.copied+"/"+r.report.skippedSame)' "$tmp/sh-media-run2.json")" "0/$NROWS"
+# ไฟล์ต้นทางหายหนึ่งไฟล์ → ต้องรายงานและ exit ไม่ใช่ 0
+FIRST_SRC="$(find "$SHP/shops/email_shaped-owner_example.test/media" -type f | sort | head -1)"; mv "$FIRST_SRC" "$FIRST_SRC.hidden"
+node "$MIGRATE" media "${MARGS[@]}" >"$tmp/sh-media-miss.json" 2>&1 && bad "ไฟล์ต้นทางหายต้องไม่ผ่าน" "ผ่าน" || ok "ไฟล์ต้นทางหาย: รายงานและไม่ผ่าน"
+mv "$FIRST_SRC.hidden" "$FIRST_SRC"
+# ── ข้อมูลที่ import ข้าม ต้องทำให้ import โหมดตรวจล้มทั้งธุรกรรม (ไม่ commit) ──
+node -e '
+const fs=require("fs"); const d=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));
+d.ownerKey="email:dup-owner@example.test"; d.jobs.push({...d.jobs[0]}); fs.writeFileSync(process.argv[2], JSON.stringify(d));' "$tmp/sh-doc.json" "$tmp/dup-doc.json"
+node "$root/scripts/mt-migrate-sql.mjs" --doc "$tmp/dup-doc.json" --slug shaped-dup --mode import >"$tmp/dup-import.sql"
+out="$(q -f "$tmp/dup-import.sql" 2>&1)"
+if grep -q "reconcile ไม่ผ่าน" <<<"$out"; then ok "ใบงาน id ซ้ำที่ถูกข้าม: import โหมดตรวจล้มทั้งหมด"; else bad "import ใบงาน id ซ้ำ" "$(head -c 400 <<<"$out")"; fi
+expect_eq "ล้มแล้วไม่มีอะไรค้าง (ไม่มีอู่ shaped-dup)" "select count(*) from $S.garages where slug='shaped-dup'" "0"
+node "$root/scripts/mt-migrate-sql.mjs" --doc "$tmp/dup-doc.json" --slug shaped-dup --mode import --accept-skips yes >"$tmp/dup-import2.sql"
+file_ok "ยอมรับการข้ามอย่างชัดเจน (--accept-skips yes) จึงผ่าน" "$tmp/dup-import2.sql"
+expect_eq "…และอู่นั้นมีใบงาน 80 (ใบซ้ำถูกข้าม)" "select count(*) from $S.jobs j join $S.garages g using (garage_id) where g.slug='shaped-dup'" "80"
+# ── undo_import ย้อนกลับอู่ที่ย้ายสำเร็จ ──
+SBATCH="$(val "select batch_id from $S.import_batches where garage_id='$SG'")"
+expect_eq "undo_import ย้อนอู่ที่ย้ายเข้ามาได้ ไม่เหลือข้อมูลของอู่" "select $S.undo_import('$SBATCH')" "$SG"
+expect_eq "ไม่เหลือแถวใดของอู่ shaped" "select (select count(*) from $S.jobs where garage_id='$SG')+(select count(*) from $S.media where garage_id='$SG')+(select count(*) from $S.stock_moves where garage_id='$SG')" "0"
 
 echo
 echo "สรุป: ผ่าน $pass  ไม่ผ่าน $fail"

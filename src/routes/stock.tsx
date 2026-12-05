@@ -31,7 +31,23 @@ const TABS = [
 
 type Tab = (typeof TABS)[number]["id"];
 
+/** ช่าง/ผู้รับเหมาและบทบาทนอกกลุ่มสต็อกเข้าหน้านี้ไม่ได้ (ฝั่งเซิร์ฟเวอร์ก็ไม่ส่งสต็อกให้อยู่แล้ว) */
 function StockPage() {
+  const access = useGarage((s) => s.access);
+  if (!access.stockRead) {
+    return (
+      <div className="stock-page grid gap-4">
+        <Card className="grid gap-2 p-6" data-testid="stock-blocked">
+          <h1 className="font-display text-2xl font-semibold">ไม่มีสิทธิ์ใช้สต็อก</h1>
+          <p className="text-sm text-muted">สต็อกอะไหล่ดูและแก้ได้เฉพาะเจ้าของ ผู้จัดการ และเสมียนเท่านั้น</p>
+        </Card>
+      </div>
+    );
+  }
+  return <StockBody canWrite={access.stockWrite} />;
+}
+
+function StockBody({ canWrite }: { canWrite: boolean }) {
   const shop = useGarage((s) => s.shop);
   const jobs = useGarage((s) => s.jobs);
   const setShop = useGarage((s) => s.setShop);
@@ -135,7 +151,7 @@ function StockPage() {
       </div>
 
       <div className="stock-tabs" role="tablist">
-        {TABS.map((item) => (
+        {TABS.filter((item) => canWrite || item.id !== "move").map((item) => (
           <button key={item.id} type="button" role="tab" aria-selected={tab === item.id} className={cn(tab === item.id && "is-on")} onClick={() => setTab(item.id)}>
             {item.label}
           </button>
@@ -144,7 +160,7 @@ function StockPage() {
 
       {tab === "shelf" ? (
         <div className="grid gap-3">
-          <Card className="grid gap-3 p-4">
+          {canWrite ? <Card className="grid gap-3 p-4">
             <form className="grid gap-3 sm:grid-cols-5" onSubmit={addItem}>
               <Field label="ชื่ออะไหล่"><Input value={name} onChange={(e) => setName(e.target.value)} placeholder="เช่น โช้คอัพหน้า" list="stock-name-hints" /></Field>
               <Field label="รหัส"><Input value={sku} onChange={(e) => setSku(e.target.value)} placeholder="เช่น SK-01" /></Field>
@@ -158,7 +174,7 @@ function StockPage() {
               {missing.map((part) => <option key={part} value={part} />)}
             </datalist>
             {missing.length ? <p className="text-sm text-muted">ใบงานเคยใช้แต่ยังไม่มีในคลัง: {missing.join(" · ")}</p> : null}
-          </Card>
+          </Card> : <p className="text-sm text-muted">ดูอย่างเดียว — บทบาทนี้แก้สต็อกไม่ได้</p>}
           <div className="flex flex-wrap items-center justify-between gap-2">
             <Input className="max-w-xs" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="ค้นชื่อ รหัส หรือที่เก็บ" aria-label="ค้นอะไหล่" />
             <p className="text-sm text-muted">{shown.length} รายการ</p>
@@ -193,9 +209,11 @@ function StockPage() {
                     <td className="num">{baht(item.cost)}</td>
                     <td className="num">{baht(item.qty * item.cost)}</td>
                     <td className="row-actions">
+                      {canWrite ? <>
                       <button type="button" aria-label="รับเข้า" onClick={() => { setItemId(item.id); setKind("in"); setTab("move"); }}>รับเข้า</button>
                       <button type="button" aria-label="ตัดสต็อก" onClick={() => { setItemId(item.id); setKind("out"); setTab("move"); }}>ตัด</button>
                       <button type="button" aria-label="ลบออกจากคลัง" onClick={() => { if (!window.confirm(`ลบ ${item.name} ออกจากคลัง?`)) return; const next = removeStockItem(items, moves, item.id); saveItems(next.items, next.moves); }}>ลบ</button>
+                      </> : null}
                     </td>
                   </tr>
                 ))}
@@ -205,7 +223,7 @@ function StockPage() {
         </div>
       ) : null}
 
-      {tab === "move" ? (
+      {tab === "move" && canWrite ? (
         <Card className="grid gap-4 p-4">
           <div className="stock-kind" role="tablist">
             <button type="button" className={cn(kind === "in" && "is-on")} onClick={() => setKind("in")}><PackagePlus className="size-4" />รับเข้า</button>

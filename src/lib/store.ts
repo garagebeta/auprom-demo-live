@@ -6,6 +6,7 @@ import { emptyPreQcItems, emptyQcFields, preQcItemsFromLabels, qcItemsFromLabels
 import { SEED_BLACKLIST, SEED_CUSTOMERS, SEED_JOBS, SEED_SHOP } from "./seed";
 import type { BlacklistEntry, Customer, Damage, InsuranceClaim, Job, JobStatus, ShopInfo } from "./types";
 import { emptyShop } from "./types";
+import { LEGACY_ACCESS, readCachedAccess, writeCachedAccess, type GarageAccess } from "./access";
 import { MAX_JOB_PHOTOS } from "./photos";
 import { loadLocalPhoto } from "./local-photos";
 import { uploadPhotoDataUrl } from "./publish-photo";
@@ -65,6 +66,8 @@ type GarageStore = {
   syncing: boolean;
   lastSyncedAt: string;
   cloudNote: string;
+  /** สิทธิ์ของผู้ใช้ในอู่ที่ใช้งานอยู่ (โหมดเดิม = ทำได้ทุกอย่างเหมือนก่อน) */
+  access: GarageAccess;
   setHydrated: (v: boolean) => void;
   hydrateFromServer: (opts?: { force?: boolean }) => Promise<void>;
   setShop: (shop: Partial<ShopInfo>) => void;
@@ -105,6 +108,12 @@ export function previewNextJobNumber(jobs: Job[]): string {
 
 function stamp(): string {
   return new Date().toISOString();
+}
+
+/** ข้อความของ TenantError("choose-garage") ที่เซิร์ฟเวอร์ส่งมา (tenant.ts → scopeOwnerToGarage) */
+export function needsGaragePick(err: unknown): boolean {
+  const message = err instanceof Error ? err.message : typeof err === "string" ? err : "";
+  return /กรุณาเลือกอู่ก่อน|ไม่มีสิทธิ์ในอู่ที่เลือก/.test(message);
 }
 
 const CACHE_KEY = "ouprom-demo-cache-v1";
@@ -725,6 +734,7 @@ export const useGarage = create<GarageStore>()((set, get) => ({
   syncing: false,
   lastSyncedAt: cachedGarage?.savedAt ?? "",
   cloudNote: "",
+  access: readCachedAccess(),
   setHydrated: (v) => set({ hydrated: v }),
   hydrateFromServer: async (opts) => {
     const first = !get().hydrated;
@@ -763,8 +773,10 @@ export const useGarage = create<GarageStore>()((set, get) => ({
         syncing: false,
         lastSyncedAt: data.savedAt || stamp(),
         cloudNote: "",
+        access: data.access ?? LEGACY_ACCESS,
       });
       seenGarageAt = data.savedAt || seenGarageAt;
+      writeCachedAccess(data.access ?? LEGACY_ACCESS);
       if (get().jobs.length > 0) {
         writeGarageCache({
           shop: get().shop,
@@ -776,6 +788,12 @@ export const useGarage = create<GarageStore>()((set, get) => ({
       }
       if (!migratedThisSession) void shareLocalPhotos();
     } catch (err) {
+      // หลายอู่แต่ยังไม่ได้เลือกอู่ (หรืออู่ที่จำไว้ใช้ไม่ได้แล้ว): พาไปหน้าเลือกอู่ ไม่วนโหลดซ้ำ
+      if (needsGaragePick(err)) {
+        set({ loading: false, syncing: false, hydrated: true, cloudNote: "" });
+        if (typeof window !== "undefined" && window.location.pathname !== "/garages") window.location.assign("/garages");
+        return;
+      }
       const note = cloudFailureNote(err);
       if (get().cloudNote !== note) toast.message(note);
       set({ loading: false, syncing: false, hydrated: true, cloudNote: note });

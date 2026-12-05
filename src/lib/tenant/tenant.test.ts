@@ -2,7 +2,20 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   assertCan,
+  assertCanAddStaff,
+  assertCanStock,
+  assertPlatformAdmin,
   assertSameGarage,
+  garageCookieSetting,
+  isPlatformAdmin,
+  keepStoredStock,
+  normalizeEmail,
+  normalizeSlug,
+  parsePlatformAdmins,
+  redactStock,
+  stockAccess,
+  storageFolderFor,
+  withGarageMembership,
   can,
   canReadJob,
   dbSessionSettings,
@@ -17,6 +30,7 @@ import {
   selectableGarages,
   TenantError,
   tenantOwnerKey,
+  type Role,
   type TenantDirectory,
 } from "./tenant.ts";
 
@@ -178,4 +192,159 @@ test("scopeOwnerToGarage: legacy owners unchanged, tenant owners get a per-garag
   assert.throws(() => scopeOwnerToGarage(base, multi, headers({ "x-garage-id": GC })), (e) => e instanceof TenantError && e.code === "choose-garage");
   assert.throws(() => scopeOwnerToGarage(base, multi, null), /เลือกอู่/);
   assert.throws(() => scopeOwnerToGarage(base, { memberships: [], garages: [] }, null), /ไม่มีสิทธิ์/);
+});
+
+// ───────── สต็อก: ช่างห้ามแตะเด็ดขาด (อ่านและเขียน) ─────────
+const dirOf = (role: Role): TenantDirectory => ({
+  memberships: [{ garageId: GA, branchId: null, role, active: true }],
+  garages: [{ garageId: GA, slug: "a", name: "อู่ ก", status: "active" }],
+});
+
+test("stock: only owner, manager and advisor (clerk) read+write; viewer reads only; everyone else has no access", () => {
+  const expected: Record<string, [boolean, boolean]> = {
+    owner: [true, true],
+    manager: [true, true],
+    advisor: [true, true],
+    viewer: [true, false],
+    mechanic: [false, false],
+    contractor: [false, false],
+    creator: [false, false],
+    accountant: [false, false],
+    qc_inspector: [false, false],
+  };
+  for (const [role, [r, w]] of Object.entries(expected)) {
+    const a = stockAccess(dirOf(role as never), GA);
+    assert.deepEqual([role, a.read, a.write], [role, r, w]);
+  }
+});
+
+test("stock: legacy mode (no permission file) keeps everything as before", () => {
+  assert.deepEqual(stockAccess(null, null), { read: true, write: true });
+  assert.deepEqual(stockAccess(null, GA), { read: true, write: true });
+  assertCanStock(null, null, "write");
+});
+
+test("stock: a mechanic with no other role is refused on read and write; a mechanic who is also a clerk is allowed", () => {
+  const mech = dirOf("mechanic");
+  assert.throws(() => assertCanStock(mech, GA, "read"), TenantError);
+  assert.throws(() => assertCanStock(mech, GA, "write"), TenantError);
+  const both: TenantDirectory = {
+    ...mech,
+    memberships: [...mech.memberships, { garageId: GA, branchId: null, role: "advisor", active: true }],
+  };
+  assertCanStock(both, GA, "write");
+  // สิทธิ์ในอู่อื่นไม่ช่วยอู่นี้
+  const other: TenantDirectory = { ...mech, memberships: [{ garageId: GB, branchId: null, role: "owner", active: true }] };
+  assert.throws(() => assertCanStock(other, GA, "read"), TenantError);
+});
+
+test("stock: redaction removes items and moves for a mechanic; keeps them for stock roles", () => {
+  const shop = { name: "x", stockItems: [{ id: "i1" }], stockMoves: [{ id: "m1" }] };
+  const none = redactStock(shop, stockAccess(dirOf("mechanic"), GA));
+  assert.deepEqual([none.stockItems, none.stockMoves], [[], []]);
+  assert.equal(none.name, "x");
+  assert.equal(redactStock(shop, stockAccess(dirOf("advisor"), GA)), shop);
+  assert.equal(redactStock(shop, stockAccess(dirOf("viewer"), GA)), shop);
+});
+
+test("stock: a writer without stock rights (e.g. accountant) can never change or wipe the stored stock", () => {
+  const stored = { stockItems: [{ id: "i1" }], stockMoves: [{ id: "m1" }] };
+  const attempts = [
+    { name: "n", stockItems: [], stockMoves: [] },
+    { name: "n", stockItems: [{ id: "evil" }], stockMoves: [{ id: "evil" }] },
+    { name: "n" },
+  ];
+  for (const role of ["accountant", "creator", "qc_inspector", "mechanic", "viewer"] as const) {
+    for (const next of attempts) {
+      const out = keepStoredStock(next, stored, stockAccess(dirOf(role), GA));
+      assert.deepEqual(out.stockItems, stored.stockItems, role);
+      assert.deepEqual(out.stockMoves, stored.stockMoves, role);
+      assert.equal(out.name, "n");
+    }
+  }
+  // ผู้มีสิทธิ์เขียนสต็อกบันทึกได้ตามที่ส่งมา
+  const w = { name: "n", stockItems: [{ id: "new" }], stockMoves: [] };
+  assert.equal(keepStoredStock(w, stored, stockAccess(dirOf("advisor"), GA)), w);
+  // ไม่มีของเดิมเลย = ไม่ให้ผู้ไม่มีสิทธิ์สร้างสต็อกขึ้นมาเอง
+  const fresh = keepStoredStock({ name: "n", stockItems: [{ id: "evil" }] }, undefined, stockAccess(dirOf("mechanic"), GA));
+  assert.equal(fresh.stockItems, undefined);
+});
+
+test("stock: ROLE_GROUPS stock groups match the database role lists", () => {
+  assert.deepEqual([...ROLE_GROUPS.stock], ["owner", "manager", "advisor"]);
+  assert.deepEqual([...ROLE_GROUPS.stock_read], ["owner", "manager", "advisor", "viewer"]);
+});
+
+// ───────── ผู้ดูแลแพลตฟอร์ม: เฉพาะเจ้าของระบบและพีทสร้างอู่ได้ ─────────
+test("platform admins: parse is strict and fail-closed", () => {
+  assert.deepEqual(parsePlatformAdmins({ emails: ["Owner@Example.test", "peer@example.test", "bad", 5, "owner@example.test"] }), [
+    "owner@example.test",
+    "peer@example.test",
+  ]);
+  assert.deepEqual(parsePlatformAdmins(["a@b.co"]), ["a@b.co"]);
+  assert.deepEqual(parsePlatformAdmins(null), []);
+  assert.deepEqual(parsePlatformAdmins("owner@example.test"), []);
+  assert.deepEqual(parsePlatformAdmins({ emails: "x" }), []);
+});
+
+test("platform admins: only listed emails may create garages; everyone else, including garage owners, is refused", () => {
+  const admins = ["owner@example.test", "peer@example.test"];
+  assert.equal(isPlatformAdmin(admins, " OWNER@example.test "), true);
+  assert.equal(isPlatformAdmin(admins, "garage-owner@example.test"), false);
+  assert.equal(isPlatformAdmin(admins, null), false);
+  assert.equal(isPlatformAdmin([], "owner@example.test"), false);
+  assertPlatformAdmin(admins, "peer@example.test");
+  assert.throws(() => assertPlatformAdmin(admins, "garage-owner@example.test"), TenantError);
+  assert.throws(() => assertPlatformAdmin(admins, undefined), TenantError);
+});
+
+test("garage creation input is normalised: slug and email", () => {
+  assert.equal(normalizeSlug("My-Garage-1"), "my-garage-1");
+  for (const bad of ["", "-a", "a-", "a b", "a/b", "../x", "x".repeat(41), 7]) assert.equal(normalizeSlug(bad), null, String(bad));
+  assert.equal(normalizeEmail(" A@B.CO "), "a@b.co");
+  assert.equal(normalizeEmail("nope"), null);
+});
+
+test("owners add staff only in their own garage and cannot mint owners; other roles cannot add anyone", () => {
+  assertCanAddStaff(dirOf("owner"), GA, "mechanic");
+  assert.throws(() => assertCanAddStaff(dirOf("owner"), GA, "owner"), TenantError);
+  assert.throws(() => assertCanAddStaff(dirOf("owner"), GB, "mechanic"), TenantError);
+  for (const role of ["manager", "creator", "advisor", "mechanic", "viewer", "accountant"] as const) {
+    assert.throws(() => assertCanAddStaff(dirOf(role), GA, "viewer"), TenantError, role);
+  }
+});
+
+test("withGarageMembership adds a garage and an owner membership without duplicating or touching others", () => {
+  const ref = { garageId: GC, slug: "c", name: "อู่ ค", status: "active" as const };
+  const first = withGarageMembership(null, ref, { branchId: null, role: "owner", active: true });
+  assert.equal(first.garages.length, 1);
+  const again = withGarageMembership(first, { ...ref, name: "อู่ ค ใหม่" }, { branchId: null, role: "owner", active: true });
+  assert.equal(again.memberships.length, 1);
+  assert.equal(again.garages[0].name, "อู่ ค ใหม่");
+  const more = withGarageMembership(multi, ref, { branchId: null, role: "mechanic", active: true });
+  assert.equal(more.memberships.length, 3);
+  assert.deepEqual(more.memberships.slice(0, 2), multi.memberships);
+  // รายชื่อที่สร้างต้องอ่านกลับผ่าน parseDirectory ได้
+  assert.deepEqual(parseDirectory(JSON.parse(JSON.stringify(more))), more);
+});
+
+// ───────── เลือกอู่หลังล็อกอิน (โดเมนเดียว) และที่เก็บไฟล์ ─────────
+test("garage picker: cookie is HttpOnly/Secure, only for a valid garage id, and never grants access by itself", () => {
+  const c = garageCookieSetting(GA);
+  assert.equal(c.name, "auprom_garage");
+  assert.equal(c.value, GA);
+  assert.equal(c.options.httpOnly, true);
+  assert.equal(c.options.secure, true);
+  assert.throws(() => garageCookieSetting("not-a-uuid"), TenantError);
+  // cookie ของอู่ที่ไม่ได้เป็นสมาชิก (ปลอมมา) ถูกข้าม ไม่ได้สิทธิ์
+  assert.equal(resolveActiveGarage(multi, null, GC).ok, false);
+  const h = requestedGarageFrom(headers({ cookie: `a=1; auprom_garage=${GC}; b=2` }));
+  assert.deepEqual(h, { requested: null, remembered: GC });
+});
+
+test("storage folder: multi-garage keys map to garages/<id> (where the media copy script puts files); legacy keys stay", () => {
+  const legacy = (k: string) => `shops/${k}`;
+  assert.equal(storageFolderFor(tenantOwnerKey(GA), legacy), `garages/${GA}`);
+  assert.equal(storageFolderFor("email:x@y.z", legacy), "shops/email:x@y.z");
+  assert.equal(storageFolderFor("garage:not-a-uuid", legacy), "shops/garage:not-a-uuid");
 });

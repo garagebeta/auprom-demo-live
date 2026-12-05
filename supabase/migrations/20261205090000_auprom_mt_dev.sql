@@ -69,6 +69,15 @@ create table if not exists auprom_mt_dev.app_users (
   constraint app_users_email_lower check (email = lower(btrim(email)) and email like '%_@_%')
 );
 
+-- ───────── ผู้ดูแลแพลตฟอร์ม (platform admin) ─────────
+-- เจ้าของระบบและพีทเท่านั้นที่สร้างอู่ใหม่ได้ ไม่ผูกอู่ใด (ไม่มี garage_id) และไม่ได้สิทธิ์ดูข้อมูลอู่ใด ๆ โดยอัตโนมัติ
+-- เพิ่ม/ถอนได้ทางเซิร์ฟเวอร์ (service_role) เท่านั้น ผ่านฟังก์ชัน grant_platform_admin / revoke_platform_admin
+create table if not exists auprom_mt_dev.platform_admins (
+  user_id    uuid primary key references auprom_mt_dev.app_users (user_id) on delete cascade,
+  note       text not null default '',
+  granted_at timestamptz not null default now()
+);
+
 -- ───────── อู่ (tenant) และสาขา ─────────
 create table if not exists auprom_mt_dev.garages (
   garage_id         uuid primary key default gen_random_uuid(),
@@ -791,18 +800,82 @@ begin
   return p_prefix || lpad(n::text, greatest(p_width, length(n::text)), '0');
 end $$;
 
--- สร้างอู่ใหม่ (ผู้เรียกเป็นเจ้าของ) พร้อมสาขาหลัก สิทธิ์ owner และค่าเริ่มต้น
-create or replace function auprom_mt_dev.create_garage(p_slug text, p_name text, p_branch_code text default 'HQ', p_branch_name text default 'สำนักงานใหญ่')
+-- ผู้เรียกเป็นผู้ดูแลแพลตฟอร์มหรือไม่ (ผู้ใช้ที่ถูกปิดบัญชีไม่นับ)
+create or replace function auprom_mt_dev.is_platform_admin() returns boolean
+language sql stable security definer set search_path = pg_catalog, auprom_mt_dev as $$
+  select exists (select 1 from auprom_mt_dev.platform_admins p where p.user_id = auprom_mt_dev.current_user_id())
+$$;
+
+-- สร้างอู่ใหม่ พร้อมสาขาหลัก สิทธิ์ owner และค่าเริ่มต้น — เฉพาะผู้ดูแลแพลตฟอร์ม
+-- p_owner_email ว่าง = ผู้เรียกเป็นเจ้าของอู่เอง; ระบุอีเมล = ผู้ดูแลสร้างอู่ให้คนอื่น (ผู้ดูแลไม่ได้สิทธิ์ในอู่นั้น)
+drop function if exists auprom_mt_dev.create_garage(text, text, text, text);
+create or replace function auprom_mt_dev.create_garage(p_slug text, p_name text, p_branch_code text default 'HQ', p_branch_name text default 'สำนักงานใหญ่', p_owner_email text default null)
 returns uuid language plpgsql security definer set search_path = pg_catalog, auprom_mt_dev as $$
-declare uid uuid := auprom_mt_dev.current_user_id(); g uuid;
+declare uid uuid := auprom_mt_dev.current_user_id(); g uuid; owner_uid uuid;
 begin
   if uid is null then raise exception 'ต้องล็อกอินก่อนสร้างอู่' using errcode = '42501'; end if;
-  insert into auprom_mt_dev.garages (slug, name, owner_user_id) values (p_slug, p_name, uid) returning garage_id into g;
+  if not auprom_mt_dev.is_platform_admin() then
+    raise exception 'เฉพาะผู้ดูแลแพลตฟอร์มเท่านั้นที่สร้างอู่ใหม่ได้' using errcode = '42501';
+  end if;
+  if coalesce(btrim(p_owner_email), '') <> '' then
+    insert into auprom_mt_dev.app_users (email) values (lower(btrim(p_owner_email)))
+    on conflict (email) do update set email = excluded.email returning user_id into owner_uid;
+  else
+    owner_uid := uid;
+  end if;
+  insert into auprom_mt_dev.garages (slug, name, owner_user_id) values (p_slug, p_name, owner_uid) returning garage_id into g;
   insert into auprom_mt_dev.branches (garage_id, code, name, is_main) values (g, p_branch_code, p_branch_name, true);
-  insert into auprom_mt_dev.memberships (garage_id, user_id, role) values (g, uid, 'owner');
+  insert into auprom_mt_dev.memberships (garage_id, user_id, role) values (g, owner_uid, 'owner');
   insert into auprom_mt_dev.garage_settings (garage_id) values (g);
   insert into auprom_mt_dev.notification_settings (garage_id) values (g);
   return g;
+end $$;
+
+-- รายชื่ออู่ทั้งแพลตฟอร์ม (ชื่อ/สถานะ/เจ้าของ เท่านั้น — ไม่มีข้อมูลธุรกิจของอู่) สำหรับผู้ดูแล
+create or replace function auprom_mt_dev.platform_list_garages()
+returns table (garage_id uuid, slug text, name text, status text, owner_email text, created_at timestamptz)
+language plpgsql stable security definer set search_path = pg_catalog, auprom_mt_dev as $$
+begin
+  if not auprom_mt_dev.is_platform_admin() then
+    raise exception 'เฉพาะผู้ดูแลแพลตฟอร์ม' using errcode = '42501';
+  end if;
+  return query select ga.garage_id, ga.slug, ga.name, ga.status, u.email, ga.created_at
+               from auprom_mt_dev.garages ga left join auprom_mt_dev.app_users u on u.user_id = ga.owner_user_id order by ga.created_at;
+end $$;
+
+-- ระงับ/เปิด/ปิดอู่ (ไม่ลบข้อมูล)
+create or replace function auprom_mt_dev.platform_set_garage_status(p_garage uuid, p_status text) returns void
+language plpgsql security definer set search_path = pg_catalog, auprom_mt_dev as $$
+begin
+  if not auprom_mt_dev.is_platform_admin() then
+    raise exception 'เฉพาะผู้ดูแลแพลตฟอร์ม' using errcode = '42501';
+  end if;
+  update auprom_mt_dev.garages set status = p_status where garage_id = p_garage;
+  if not found then raise exception 'ไม่พบอู่ %', p_garage; end if;
+end $$;
+
+-- ใช้ฝั่งเซิร์ฟเวอร์เท่านั้น (service_role)
+create or replace function auprom_mt_dev.grant_platform_admin(p_email text, p_note text default '') returns uuid
+language plpgsql security definer set search_path = pg_catalog, auprom_mt_dev as $$
+declare uid uuid;
+begin
+  insert into auprom_mt_dev.app_users (email) values (lower(btrim(p_email)))
+  on conflict (email) do update set email = excluded.email returning user_id into uid;
+  insert into auprom_mt_dev.platform_admins (user_id, note) values (uid, coalesce(p_note, ''))
+  on conflict (user_id) do update set note = excluded.note;
+  return uid;
+end $$;
+
+create or replace function auprom_mt_dev.revoke_platform_admin(p_email text) returns void
+language plpgsql security definer set search_path = pg_catalog, auprom_mt_dev as $$
+declare uid uuid;
+begin
+  select user_id into uid from auprom_mt_dev.app_users where email = lower(btrim(p_email));
+  if uid is null or not exists (select 1 from auprom_mt_dev.platform_admins where user_id = uid) then return; end if;
+  if (select count(*) from auprom_mt_dev.platform_admins) <= 1 then
+    raise exception 'ต้องมีผู้ดูแลแพลตฟอร์มอย่างน้อยหนึ่งคน' using errcode = '23514';
+  end if;
+  delete from auprom_mt_dev.platform_admins where user_id = uid;
 end $$;
 
 -- ใช้ฝั่งเซิร์ฟเวอร์เท่านั้น (service_role): ผูกบัญชี Supabase Auth กับ app_users ตามอีเมล
@@ -892,6 +965,7 @@ create trigger keep_last_owner before update or delete on auprom_mt_dev.membersh
 --   QC     WRITE + qc_inspector          (รายการ QC)
 --   MONEY  owner manager creator accountant   (เงินสด/ปิดยอด)  อ่านเพิ่ม advisor
 --   ADMIN  owner manager creator         (ตั้งค่า สาขา พนักงาน รายการอ้างอิง audit)
+--   STOCK  เขียน: owner manager advisor(เสมียน)   อ่าน: + viewer   ช่าง/ผู้รับเหมา/บัญชี/ตรวจ QC/creator ห้ามแตะสต็อกทั้งอ่านและเขียน
 --   OWNER  owner                          (สิทธิ์สมาชิก แก้ข้อมูลอู่)
 do $rls$
 declare
@@ -903,6 +977,8 @@ declare
   r_mread text := quote_literal('{owner,manager,creator,accountant,advisor,viewer}') || '::text[]';
   r_view  text := quote_literal('{owner,manager,creator,accountant,advisor,qc_inspector,viewer}') || '::text[]';
   r_admin text := quote_literal('{owner,manager,creator}') || '::text[]';
+  r_stock_w text := quote_literal('{owner,manager,advisor}') || '::text[]';
+  r_stock_r text := quote_literal('{owner,manager,advisor,viewer}') || '::text[]';
   r_owner text := quote_literal('{owner}') || '::text[]';
   spec text[][];
   i int;
@@ -939,8 +1015,8 @@ begin
     ['job_print_docs',    'auprom_mt_dev.has_job_read(garage_id, branch_id, job_id)',            format('auprom_mt_dev.has_access(garage_id, branch_id, %s)', r_write)],
     ['payments',          format('auprom_mt_dev.has_access(garage_id, branch_id, %s)', r_mread), format('auprom_mt_dev.has_access(garage_id, branch_id, %s)', r_money)],
     ['cash_closings',     format('auprom_mt_dev.has_access(garage_id, branch_id, %s)', r_mread), format('auprom_mt_dev.has_access(garage_id, branch_id, %s)', r_money)],
-    ['stock_items',       format('auprom_mt_dev.has_access(garage_id, branch_id, %s)', r_read),  format('auprom_mt_dev.has_access(garage_id, branch_id, %s)', r_write)],
-    ['stock_moves',       format('auprom_mt_dev.has_access(garage_id, branch_id, %s)', r_read),  format('auprom_mt_dev.has_access(garage_id, branch_id, %s)', r_write)],
+    ['stock_items',       format('auprom_mt_dev.has_access(garage_id, branch_id, %s)', r_stock_r), format('auprom_mt_dev.has_access(garage_id, branch_id, %s)', r_stock_w)],
+    ['stock_moves',       format('auprom_mt_dev.has_access(garage_id, branch_id, %s)', r_stock_r), format('auprom_mt_dev.has_access(garage_id, branch_id, %s)', r_stock_w)],
     ['job_history',       format('auprom_mt_dev.has_access(garage_id, branch_id, %s)', r_view), format('auprom_mt_dev.has_access(garage_id, branch_id, %s)', r_qc)],
     ['device_seats',      format('auprom_mt_dev.has_access(garage_id, null, %s)', r_read),       format('auprom_mt_dev.has_access(garage_id, null, %s)', r_staff)],
     ['audit_log',         format('auprom_mt_dev.has_access(garage_id, null, %s)', r_admin),      'false'],
@@ -950,6 +1026,7 @@ begin
                                                                                               format('auprom_mt_dev.has_access(garage_id, null, %s)', r_owner)],
     ['notification_settings', format('(user_id is null and auprom_mt_dev.has_access(garage_id, null, %s)) or (user_id = auprom_mt_dev.current_user_id() and auprom_mt_dev.has_access(garage_id, null, %s))', r_read, r_read),
                                                                                               format('(user_id is null and auprom_mt_dev.has_access(garage_id, null, %s)) or (user_id = auprom_mt_dev.current_user_id() and auprom_mt_dev.has_access(garage_id, null, %s))', r_admin, r_staff)],
+    ['platform_admins',   'auprom_mt_dev.is_platform_admin()',                                   'false'],
     ['app_users',         'user_id = auprom_mt_dev.current_user_id() or auprom_mt_dev.shares_garage(user_id)', 'user_id = auprom_mt_dev.current_user_id()']
   ];
   for i in 1 .. array_length(spec, 1) loop
@@ -1403,6 +1480,303 @@ begin
   return g;
 end $$;
 
+-- ───────── ตรวจความตรงกันหลังย้าย: garage.json เทียบกับแถวที่ import (นับ + checksum) ─────────
+-- ใช้ฝั่งเซิร์ฟเวอร์ (service_role) เท่านั้น อ่านอย่างเดียว ไม่แก้ข้อมูล
+-- คืนทุกการตรวจเป็นแถว (check_name, expected, actual, ok) แถวที่ ok = false คือส่วนที่ไม่ตรง
+-- แถวชื่อลงท้าย (info) คือรายการที่ import ข้ามหรือปรับตามกติกา — ไม่นับเป็นผิด แต่ต้องให้คนตรวจรับทราบ
+-- ต้องรันทันทีหลัง import (ก่อนมีการแก้ไขข้อมูลใหม่) เพราะเทียบกับไฟล์ต้นทางที่ยังไม่เปลี่ยน
+-- p_doc / p_side ต้องเป็นไฟล์ชุดเดียวกับที่ส่งเข้า import_garage_json
+-- p_accept_skips = false (ค่าเริ่มต้น): ถ้า import ข้ามข้อมูลใดไว้ (ใบงาน id ซ้ำ, สต็อกที่อ้าง item หาย, ค่าแรงแผนกไม่รู้จัก ฯลฯ) ถือว่าไม่ตรง
+--                  true: ยอมรับการข้ามที่ตรวจรับทราบแล้ว (ยังแสดงจำนวนในรายงาน)
+create or replace function auprom_mt_dev.reconcile_garage_json(p_doc jsonb, p_garage uuid, p_side jsonb default '{}'::jsonb, p_accept_skips boolean default false)
+returns table (check_name text, expected text, actual text, ok boolean)
+language plpgsql stable security definer set search_path = pg_catalog, auprom_mt_dev as $$
+declare
+  shop jsonb := coalesce(p_doc -> 'shop', '{}'::jsonb);
+  kj jsonb; b uuid;
+  chk text[]; i int;
+  ec bigint; ac bigint; em text; am text;
+  lst constant text := $l$('queued','received','inspecting','waiting_parts','repairing','qc','ready','delivered','recovered','cancelled')$l$;
+  roles_sql constant text := $r$(values ('owners','owner'),('managers','manager'),('creators','creator'),('accountants','accountant'),('advisors','advisor'),('qcInspectors','qc_inspector'),('mechanics','mechanic'),('contractors','contractor'))$r$;
+  specs text[][];
+begin
+  if not exists (select 1 from auprom_mt_dev.garages where garage_id = p_garage) then
+    raise exception 'reconcile: ไม่พบอู่ %', p_garage;
+  end if;
+  select branch_id into b from auprom_mt_dev.branches where garage_id = p_garage and is_main;
+  -- ใบงานที่ import เก็บไว้จริง: ข้ามใบที่ id ซ้ำกับใบก่อนหน้า (เหมือนกติกาใน import)
+  select coalesce(jsonb_agg(e order by o), '[]'::jsonb) into kj from (
+    select e, o, _t(e, 'id') as id, row_number() over (partition by nullif(_t(e, 'id'), '') order by o) rn
+    from jsonb_array_elements(_a(p_doc -> 'jobs')) with ordinality x(e, o) where jsonb_typeof(e) = 'object') s
+  where id = '' or rn = 1;
+
+  -- $1 = ใบงานที่เก็บ (kj)  $2 = garage_id  $3 = shop  $4 = p_doc  $5 = p_side  $6 = สาขาหลัก
+  specs := array[
+    ['อู่: ชื่อ/โทร/ที่อยู่/เลขภาษี/ownerKey/ป้ายสาขา',
+     $q$select concat_ws(chr(31), coalesce(nullif(btrim(_t($3,'name')),''),'อู่พร้อม'), _t($3,'phone'), _t($3,'address'), _t($3->'docs','taxId'), _t($4,'ownerKey'), coalesce(nullif(btrim(_t($3->'docs','branch')),''),'สำนักงานใหญ่'), _t($3->'docs','branch'))$q$,
+     $q$select concat_ws(chr(31), g.name, g.phone, g.address, g.tax_id, coalesce(g.legacy_owner_key,''), br.name, br.print_label) from auprom_mt_dev.garages g join auprom_mt_dev.branches br on br.garage_id=g.garage_id and br.is_main where g.garage_id=$2$q$],
+    ['ตั้งค่าอู่ (หัวเอกสาร + รายการ QC)',
+     $q$select concat_ws(chr(31), (case when jsonb_typeof($3->'docs')='object' then ($3->'docs') - 'branch' else '{}'::jsonb end)::text, array_to_string(_strs($3->'repairQc'), chr(30)), array_to_string(_strs($3->'preQc'), chr(30)))$q$,
+     $q$select concat_ws(chr(31), doc_settings::text, array_to_string(repair_qc, chr(30)), array_to_string(pre_qc, chr(30))) from auprom_mt_dev.garage_settings where garage_id=$2$q$],
+    ['ตั้งค่าแจ้งเตือน',
+     $q$select concat_ws(chr(31), least(30, greatest(0, coalesce(nullif(_n($3,'alertLeadDays'),0),1)))::int::text, (coalesce($3->>'browserNotify','false')='true')::text, (coalesce($3->>'showQcBell','true')<>'false')::text, array_to_string(_strs($3->'dismissedAlerts'), chr(30)))$q$,
+     $q$select concat_ws(chr(31), alert_lead_days::text, browser_notify::text, show_qc_bell::text, array_to_string(dismissed_alerts, chr(30))) from auprom_mt_dev.notification_settings where garage_id=$2 and user_id is null$q$],
+    ['บริษัทประกัน',
+     $q$select n||'@'||o from (select n, o, row_number() over (partition by lower(btrim(n)) order by o) rn from unnest(_strs($3->'insurers')) with ordinality u(n,o)) s where rn=1$q$,
+     $q$select name||'@'||position from auprom_mt_dev.insurers where garage_id=$2$q$],
+    ['ยี่ห้อรถ',
+     $q$select n||'@'||o from (select n, o, row_number() over (partition by lower(btrim(n)) order by o) rn from unnest(_strs($3->'brands')) with ordinality u(n,o)) s where rn=1$q$,
+     $q$select name||'@'||position from auprom_mt_dev.car_brands where garage_id=$2$q$],
+    ['รายการอะไหล่มาตรฐาน',
+     $q$select n||'@'||o from (select n, o, row_number() over (partition by lower(btrim(n)) order by o) rn from unnest(_strs($3->'parts')) with ordinality u(n,o)) s where rn=1$q$,
+     $q$select name||'@'||position from auprom_mt_dev.part_catalog where garage_id=$2$q$],
+    ['พนักงาน + บทบาท',
+     format($q$select nm||':'||array_to_string(array(select distinct r from sn s2 where s2.nm=s.nm and s2.r is not null order by 1), ',') from (select distinct nm from sn) s$q$),
+     $q$select lower(btrim(display_name))||':'||array_to_string(roles, ',') from auprom_mt_dev.staff where garage_id=$2$q$],
+    ['ลูกค้า',
+     $q$select concat_ws(chr(31), coalesce(id,''), _t(e,'name'), _t(e,'phone'), _t(e,'lineId'), _t(e,'email'), _t(e,'address'), _t(e,'taxId'), _t(e,'notes'))
+        from (select e, nullif(_t(e,'id'),'') id, row_number() over (partition by nullif(_t(e,'id'),'') order by o) rn
+              from jsonb_array_elements(_a($4->'customers')) with ordinality x(e,o) where jsonb_typeof(e)='object') s where id is null or rn=1$q$,
+     $q$select concat_ws(chr(31), coalesce(legacy_id,''), name, phone, line_id, email, address, tax_id, notes) from auprom_mt_dev.customers where garage_id=$2$q$],
+    ['บัญชีดำ',
+     $q$select concat_ws(chr(31), _t(e,'id'), _t(e,'name'), _t(e,'phone'), _t(e,'plate'), _t(e,'notes')) from jsonb_array_elements(_a($4->'blacklist')) e where jsonb_typeof(e)='object'$q$,
+     $q$select concat_ws(chr(31), coalesce(legacy_id,''), name, phone, plate, notes) from auprom_mt_dev.blacklist_entries where garage_id=$2$q$],
+    ['ใบงาน (ฟิลด์หลัก)',
+     format($q$select concat_ws(chr(31), _t(j,'id'), btrim(_t(j,'jobNumber')),
+        case when _t(j,'status') in %s then _t(j,'status') else 'received' end,
+        case when _t(j,'jobType')='insurance' then 'insurance' else 'cash' end,
+        _t(j,'plate'), _t(j,'mileage'), _t(j,'insuranceCompany'), _t(j,'claimNumber'), _t(j,'advisor'), _t(j,'mechanic'), _t(j,'notes'),
+        round(_n(j,'costParts'),2)::text, round(_n(j,'costLabor'),2)::text, round(_n(j,'costOther'),2)::text, _t(j,'costOtherNote'),
+        round(_n(j,'quotedPrice'),2)::text, round(_n(j,'discount'),2)::text, round(_n(j,'paidAmount'),2)::text, round(_n(j,'approvedAmount'),2)::text,
+        coalesce(_ts(j->>'receivedAt')::text,''), _t(j,'appointmentAt'), _t(j,'promisedAt'), _t(j,'deliveredAt'), _t(j,'paidAt'), _t(j,'approvedAt'),
+        _t(j,'qcBy'), _t(j,'qcAt'), _t(j,'qcNotes'), _t(j,'qcEnteredAt'))
+        from jsonb_array_elements($1) j$q$, lst),
+     $q$select concat_ws(chr(31), coalesce(legacy_id,''), job_no, status, job_type, plate, mileage, insurance_company, claim_number, advisor_name, mechanic_name, notes,
+        round(cost_parts,2)::text, round(cost_labor,2)::text, round(cost_other,2)::text, cost_other_note,
+        round(quoted_price,2)::text, round(discount,2)::text, round(paid_amount,2)::text, round(approved_amount,2)::text,
+        coalesce(received_at::text,''), appointment_at, promised_at, delivered_at, paid_at, approved_at, qc_by, qc_at, qc_notes, qc_entered_at)
+        from auprom_mt_dev.jobs where garage_id=$2$q$],
+    ['ใบงาน (ใบรับรถ intake + ฟิลด์เสริม extra)',
+     $q$select concat_ws(chr(31), _t(j,'id'), (case when jsonb_typeof(j->'intake')='object' then j->'intake' else '{}'::jsonb end)::text,
+        (j - array['id','jobNumber','plate','brand','model','year','color','mileage','customerId','jobType','insuranceCompany','claimNumber','status','receivedAt','appointmentAt','promisedAt','deliveredAt','advisor','mechanic','notes','workLines','damages','album','afterAlbum','partsAlbum','claims','docs','qcStatus','qcBy','qcAt','qcNotes','qcItems','preQcItems','qcEnteredAt','laborLines','partLines','cashLines','costParts','costLabor','costOther','costOtherNote','quotedPrice','discount','paidAmount','approvedAmount','paidAt','approvedAt','installments','charges','moneyPayStatus','moneyNote','createdAt','updatedAt','createdBy','updatedBy','vin','variant','intake','invoiceDoc','invoiceDocs','invoiceSkip','extraInvoices','quoteHidden','extraQuotes','quotes','quote'])::text)
+        from jsonb_array_elements($1) j$q$,
+     $q$select concat_ws(chr(31), coalesce(legacy_id,''), intake::text, extra::text) from auprom_mt_dev.jobs where garage_id=$2$q$],
+    ['ใบงาน: ผูกลูกค้า/รถ',
+     $q$select concat_ws(chr(31), _t(j,'id'), coalesce(nullif(_t(j,'customerId'),''),'-'), upper(regexp_replace(_t(j,'plate'),'[\s\-\.]','','g')))
+        from jsonb_array_elements($1) j$q$,
+     $q$select concat_ws(chr(31), coalesce(j.legacy_id,''), coalesce((select c.legacy_id from auprom_mt_dev.customers c where c.garage_id=j.garage_id and c.customer_id=j.customer_id),'-'),
+        coalesce((select v.plate_key from auprom_mt_dev.vehicles v where v.garage_id=j.garage_id and v.vehicle_id=j.vehicle_id),''))
+        from auprom_mt_dev.jobs j where j.garage_id=$2$q$],
+    ['งานในใบงาน (workLines)',
+     $q$select concat_ws(chr(31), _t(j,'id'), o::text, _t(e,'id'), _t(e,'text')) from jsonb_array_elements($1) j cross join lateral jsonb_array_elements(_a(j->'workLines')) with ordinality x(e,o) where jsonb_typeof(e)='object'$q$,
+     $q$select concat_ws(chr(31), coalesce(j.legacy_id,''), l.position::text, coalesce(l.legacy_id,''), l.text) from auprom_mt_dev.job_work_lines l join auprom_mt_dev.jobs j using (garage_id, job_id) where l.garage_id=$2$q$],
+    ['เคลมประกัน',
+     $q$select concat_ws(chr(31), _t(j,'id'), _t(c,'id'), _t(c,'title'), _t(c,'claimNumber'), _t(c,'insuranceCompany'), case when _t(c,'paymentStatus') in ('priced','claimed','paid') then _t(c,'paymentStatus') else 'priced' end,
+        round(_n(c,'quotedPrice'),2)::text, round(_n(c,'paidAmount'),2)::text, round(_n(c,'costParts'),2)::text, round(_n(c,'costLabor'),2)::text, _t(c,'paidAt'), _t(c,'notes'),
+        (c - array['id','title','claimNumber','insuranceCompany','source','paymentStatus','damageLevel','costParts','costLabor','costOther','costOtherNote','quotedPrice','discount','paidAmount','paymentDueAt','paidAt','approvedAt','notes','damages','extras','oldDamages','charges','album','lines','comments'])::text,
+        _a(c->'damages')::text, _a(c->'comments')::text)
+        from jsonb_array_elements($1) j cross join lateral jsonb_array_elements(_a(j->'claims')) c where jsonb_typeof(c)='object'$q$,
+     $q$select concat_ws(chr(31), coalesce(j.legacy_id,''), coalesce(c.legacy_id,''), c.title, c.claim_no, c.insurance_company, c.payment_status,
+        round(c.quoted_price,2)::text, round(c.paid_amount,2)::text, round(c.cost_parts,2)::text, round(c.cost_labor,2)::text, c.paid_at, c.notes,
+        c.emcs::text, c.parts::text, c.comments::text)
+        from auprom_mt_dev.claims c join auprom_mt_dev.jobs j using (garage_id, job_id) where c.garage_id=$2$q$],
+    ['รายการเคลม (claim lines)',
+     $q$select concat_ws(chr(31), _t(j,'id'), _t(c,'id'), coalesce(nullif(_n(e,'no'),0), ord)::int::text, case when _t(e,'kind') in ('labor','part','other') then _t(e,'kind') else 'other' end,
+        _t(e,'partNo'), _t(e,'item'), round(_n(e,'qty'),2)::text, round(_n(e,'fullPrice'),2)::text, round(_n(e,'quoted'),2)::text, round(_n(e,'approved'),2)::text, _t(e,'supplier'), _t(e,'status'))
+        from jsonb_array_elements($1) j cross join lateral jsonb_array_elements(_a(j->'claims')) c cross join lateral jsonb_array_elements(_a(c->'lines')) with ordinality x(e,ord)
+        where jsonb_typeof(c)='object' and jsonb_typeof(e)='object'$q$,
+     $q$select concat_ws(chr(31), coalesce(j.legacy_id,''), coalesce(c.legacy_id,''), l.line_no::text, l.kind, l.part_no, l.item, round(l.qty,2)::text, round(l.full_price,2)::text, round(l.quoted,2)::text, round(l.approved,2)::text, l.supplier, l.status)
+        from auprom_mt_dev.claim_lines l join auprom_mt_dev.claims c using (garage_id, claim_id) join auprom_mt_dev.jobs j on j.garage_id=c.garage_id and j.job_id=c.job_id where l.garage_id=$2$q$],
+    ['ความเสียหาย (damages)',
+     $q$select concat_ws(chr(31), _t(j,'id'), ord::text, _t(e,'id'), _t(e,'area'), _t(e,'description'), coalesce(case when _t(e,'severity') in ('A','B','C','D') then _t(e,'severity') end,'-'), round(_n(e,'partCost'),2)::text, (coalesce(e->>'supplyShop','false')='true')::text, (coalesce(e->>'supplyInsurance','false')='true')::text)
+        from jsonb_array_elements($1) j cross join lateral jsonb_array_elements(_a(j->'damages')) with ordinality x(e,ord) where jsonb_typeof(e)='object'$q$,
+     $q$select concat_ws(chr(31), coalesce(j.legacy_id,''), d.position::text, coalesce(d.legacy_id,''), d.area, d.description, coalesce(d.severity,'-'), round(d.part_cost,2)::text, d.supply_shop::text, d.supply_insurance::text)
+        from auprom_mt_dev.job_damages d join auprom_mt_dev.jobs j using (garage_id, job_id) where d.garage_id=$2$q$],
+    ['ค่าแรงตามแผนก (laborLines)',
+     $q$select concat_ws(chr(31), _t(j,'id'), ord::text, _t(e,'dept'), round(_n(e,'amount'),2)::text, round(_n(e,'days'),2)::text, array_to_string(_strs(e->'names'), chr(30)))
+        from jsonb_array_elements($1) j cross join lateral jsonb_array_elements(_a(j->'laborLines')) with ordinality x(e,ord)
+        where jsonb_typeof(e)='object' and _t(e,'dept') in ('knock','putty','paint','polish','contract')$q$,
+     $q$select concat_ws(chr(31), coalesce(j.legacy_id,''), l.position::text, l.dept, round(l.amount,2)::text, round(l.days,2)::text, array_to_string(l.names, chr(30)))
+        from auprom_mt_dev.job_labor_lines l join auprom_mt_dev.jobs j using (garage_id, job_id) where l.garage_id=$2$q$],
+    ['รายการอะไหล่ (partLines/cashLines)',
+     $q$select concat_ws(chr(31), _t(j,'id'), l, ord::text, _t(e,'id'), _t(e,'name'), round(_n(e,'approved'),2)::text, round(_n(e,'bought'),2)::text, case when _t(e,'kind') in ('labor','part') then _t(e,'kind') else '' end)
+        from jsonb_array_elements($1) j cross join lateral (values ('part', j->'partLines'), ('cash', j->'cashLines')) v(l, arr)
+        cross join lateral jsonb_array_elements(_a(v.arr)) with ordinality x(e,ord) where jsonb_typeof(e)='object'$q$,
+     $q$select concat_ws(chr(31), coalesce(j.legacy_id,''), p.list, p.position::text, coalesce(p.legacy_id,''), p.name, round(p.approved,2)::text, round(p.bought,2)::text, p.kind)
+        from auprom_mt_dev.job_part_lines p join auprom_mt_dev.jobs j using (garage_id, job_id) where p.garage_id=$2$q$],
+    ['รายการ QC',
+     $q$select concat_ws(chr(31), _t(j,'id'), ph, ord::text, _t(e,'label'), case when _t(e,'result') in ('pending','ok','fail') then _t(e,'result') else 'pending' end, _t(e,'note'))
+        from jsonb_array_elements($1) j cross join lateral (values ('repair', j->'qcItems'), ('pre', j->'preQcItems')) v(ph, arr)
+        cross join lateral jsonb_array_elements(_a(v.arr)) with ordinality x(e,ord) where jsonb_typeof(e)='object'$q$,
+     $q$select concat_ws(chr(31), coalesce(j.legacy_id,''), q.phase, q.position::text, q.label, q.result, q.note)
+        from auprom_mt_dev.job_qc_items q join auprom_mt_dev.jobs j using (garage_id, job_id) where q.garage_id=$2$q$],
+    ['งวดผ่อน (installments)',
+     $q$select concat_ws(chr(31), _t(j,'id'), ord::text, round(_n(e,'amount'),2)::text, _t(e,'dueAt'), _t(e,'paidAt'), _t(e,'note'))
+        from jsonb_array_elements($1) j cross join lateral jsonb_array_elements(_a(j->'installments')) with ordinality x(e,ord) where jsonb_typeof(e)='object'$q$,
+     $q$select concat_ws(chr(31), coalesce(j.legacy_id,''), n.position::text, round(n.amount,2)::text, n.due_at, n.paid_at, n.note)
+        from auprom_mt_dev.job_installments n join auprom_mt_dev.jobs j using (garage_id, job_id) where n.garage_id=$2$q$],
+    ['ค่าใช้จ่าย/เงินพิเศษ (charges, extras, oldDamages)',
+     $q$select concat_ws(chr(31), _t(j,'id'), '-', 'charge', ord::text, _t(e,'label'), round(_n(e,'amount'),2)::text, _t(e,'collectedAt'))
+        from jsonb_array_elements($1) j cross join lateral jsonb_array_elements(_a(j->'charges')) with ordinality x(e,ord) where jsonb_typeof(e)='object'
+        union all
+        select concat_ws(chr(31), _t(j,'id'), _t(c,'id'), cat, ord::text, _t(e,'label'), round(_n(e,'amount'),2)::text, _t(e,'collectedAt'))
+        from jsonb_array_elements($1) j cross join lateral jsonb_array_elements(_a(j->'claims')) c
+        cross join lateral (values ('charge', c->'charges'), ('extra', c->'extras'), ('old_damage', c->'oldDamages')) v(cat, arr)
+        cross join lateral jsonb_array_elements(_a(v.arr)) with ordinality x(e,ord) where jsonb_typeof(c)='object' and jsonb_typeof(e)='object'$q$,
+     $q$select concat_ws(chr(31), coalesce(j.legacy_id,''), case when m.claim_id is null then '-' else coalesce((select c.legacy_id from auprom_mt_dev.claims c where c.garage_id=m.garage_id and c.claim_id=m.claim_id),'') end,
+        m.category, m.position::text, m.label, round(m.amount,2)::text, m.collected_at)
+        from auprom_mt_dev.job_money_notes m join auprom_mt_dev.jobs j using (garage_id, job_id) where m.garage_id=$2$q$],
+    ['รูปภาพ (ทุกอัลบั้ม)',
+     $q$select concat_ws(chr(31), _t(j,'id'), al, r, ord::text)
+        from jsonb_array_elements($1) j cross join lateral (values ('intake', j->'album'), ('after', j->'afterAlbum'), ('parts', j->'partsAlbum')) v(al, arr)
+        cross join lateral unnest(_strs(v.arr)) with ordinality u(r, ord)
+        union all
+        select concat_ws(chr(31), _t(j,'id'), 'claim', r, ord::text)
+        from jsonb_array_elements($1) j cross join lateral jsonb_array_elements(_a(j->'claims')) c cross join lateral unnest(_strs(c->'album')) with ordinality u(r, ord) where jsonb_typeof(c)='object'
+        union all
+        select concat_ws(chr(31), _t(j,'id'), 'damage', r, ord::text)
+        from jsonb_array_elements($1) j cross join lateral jsonb_array_elements(_a(j->'damages')) d cross join lateral unnest(_strs(d->'photos')) with ordinality u(r, ord) where jsonb_typeof(d)='object'$q$,
+     $q$select concat_ws(chr(31), coalesce(j.legacy_id,''), p.album, p.ref, p.position::text) from auprom_mt_dev.job_photos p join auprom_mt_dev.jobs j using (garage_id, job_id) where p.garage_id=$2$q$],
+    ['เอกสารแนบ (job docs)',
+     $q$select concat_ws(chr(31), _t(j,'id'), _t(e,'id'), case when _t(e,'kind') in ('registration','insurance_policy','price_sheet','requisition','parts_list','damage_quote') then _t(e,'kind') else 'other' end, _t(e,'name'), _t(e,'mime'), _t(e,'dataUrl'))
+        from jsonb_array_elements($1) j cross join lateral jsonb_array_elements(_a(j->'docs')) e where jsonb_typeof(e)='object'$q$,
+     $q$select concat_ws(chr(31), coalesce(j.legacy_id,''), coalesce(d.legacy_id,''), d.kind, d.name, d.mime, d.ref) from auprom_mt_dev.job_documents d join auprom_mt_dev.jobs j using (garage_id, job_id) where d.garage_id=$2$q$],
+    ['เอกสารพิมพ์ 4 แบบ (รับรถ/ใบ Job/ใบแจ้งหนี้/ใบเสนอราคา: ชุดคีย์ต่อใบงาน)',
+     $q$select concat_ws(chr(31), _t(j,'id'), 'intake', '') from jsonb_array_elements($1) j
+        union all select concat_ws(chr(31), _t(j,'id'), 'job_sheet', '') from jsonb_array_elements($1) j
+        union all select concat_ws(chr(31), id, 'invoice', k) from (
+          select distinct _t(j,'id') id, k from jsonb_array_elements($1) j cross join lateral (
+            select key k from jsonb_each(case when jsonb_typeof(j->'invoiceDocs')='object' then j->'invoiceDocs' else '{}'::jsonb end) where jsonb_typeof(value)='object'
+            union select coalesce(nullif(_t(j->'invoiceDoc','billTo'),''),'customer') where jsonb_typeof(j->'invoiceDoc')='object'
+            union select 'extra:'||_t(e,'id') from jsonb_array_elements(_a(j->'extraInvoices')) e where jsonb_typeof(e)='object' and _t(e,'id')<>'') kk) d
+        union all select concat_ws(chr(31), id, 'quote', k) from (
+          select distinct _t(j,'id') id, k from jsonb_array_elements($1) j cross join lateral (
+            select 'main' k
+            union select key from jsonb_each(case when jsonb_typeof(j->'quotes')='object' then j->'quotes' else '{}'::jsonb end) where jsonb_typeof(value)='object'
+            union select _t(e,'id') from jsonb_array_elements(_a(j->'extraQuotes')) e where jsonb_typeof(e)='object' and _t(e,'id')<>'') kk) d$q$,
+     $q$select concat_ws(chr(31), coalesce(j.legacy_id,''), p.doc_type, p.doc_key) from auprom_mt_dev.job_print_docs p join auprom_mt_dev.jobs j using (garage_id, job_id) where p.garage_id=$2$q$],
+    ['เลขที่เอกสาร ใบแจ้งหนี้/ใบเสนอราคา (เลขที่ไม่ซ้ำทั้งหมดต้องยังอยู่)',
+     $q$select distinct ty||chr(31)||dn from (
+          select 'invoice' ty, btrim(_t(v,'docNo')) dn from jsonb_array_elements($1) j cross join lateral (
+            select value v from jsonb_each(case when jsonb_typeof(j->'invoiceDocs')='object' then j->'invoiceDocs' else '{}'::jsonb end)
+            union all select j->'invoiceDoc' where jsonb_typeof(j->'invoiceDoc')='object') s where jsonb_typeof(v)='object'
+          union all
+          select 'quote', btrim(_t(v,'docNo')) from jsonb_array_elements($1) j cross join lateral (
+            select case when jsonb_typeof(j->'quote')='object' then j->'quote' else '{}'::jsonb end v
+            union all select value from jsonb_each(case when jsonb_typeof(j->'quotes')='object' then j->'quotes' else '{}'::jsonb end)) s where jsonb_typeof(v)='object') q where dn<>''$q$,
+     $q$select distinct doc_type||chr(31)||doc_no from auprom_mt_dev.job_print_docs where garage_id=$2 and doc_type in ('invoice','quote') and doc_no<>''
+        union select distinct doc_type||chr(31)||btrim(data->>'docNo') from auprom_mt_dev.job_print_docs where garage_id=$2 and doc_type in ('invoice','quote') and data->>'duplicateDocNo'='true' and btrim(coalesce(data->>'docNo',''))<>''$q$],
+    ['สต็อก: รายการ (ชื่อ/หน่วย/คงเหลือ/ขั้นต่ำ/ต้นทุน/ที่เก็บ/SKU)',
+     $q$select concat_ws(chr(31), coalesce(id,''), _t(e,'name'), case when _t(e,'sku')<>'' and srn>1 then '' else _t(e,'sku') end, _t(e,'unit'), round(_n(e,'qty'),3)::text, round(_n(e,'minQty'),3)::text, round(_n(e,'cost'),2)::text, _t(e,'location'))
+        from (select e, id, row_number() over (partition by lower(_t(e,'sku')) order by o) srn from (
+                select e, o, nullif(_t(e,'id'),'') id, row_number() over (partition by nullif(_t(e,'id'),'') order by o) rn
+                from jsonb_array_elements(_a($3->'stockItems')) with ordinality x(e,o) where jsonb_typeof(e)='object' and btrim(_t(e,'name'))<>'') s0
+              where id is null or rn=1) s$q$,
+     $q$select concat_ws(chr(31), coalesce(legacy_id,''), name, sku, unit, round(qty,3)::text, round(min_qty,3)::text, round(cost,2)::text, location) from auprom_mt_dev.stock_items where garage_id=$2$q$],
+    ['สต็อก: การเคลื่อนไหว (รับเข้า/ตัด/ปรับ + ผูกใบงาน)',
+     $q$select concat_ws(chr(31), _t(e,'itemId'), _t(e,'id'), _t(e,'kind'), round(case when _t(e,'kind')='adjust' then _n(e,'qty') else abs(_n(e,'qty')) end,3)::text, round(_n(e,'unitCost'),2)::text,
+          _t(e,'jobId'), (nullif(_t(e,'jobId'),'') is not null and exists (select 1 from jsonb_array_elements($1) jj where _t(jj,'id')=_t(e,'jobId')))::text, _t(e,'plate'), _t(e,'note'))
+        from jsonb_array_elements(_a($3->'stockMoves')) e
+        where jsonb_typeof(e)='object'
+          and _t(e,'itemId') in (select _t(i,'id') from (
+                select i, row_number() over (partition by nullif(_t(i,'id'),'') order by o) rn from jsonb_array_elements(_a($3->'stockItems')) with ordinality x(i,o)
+                where jsonb_typeof(i)='object' and btrim(_t(i,'name'))<>'' and _t(i,'id')<>'') k where rn=1)
+          and _t(e,'kind') in ('in','out','adjust')
+          and not (_t(e,'kind')<>'adjust' and abs(_n(e,'qty'))=0) and not (_t(e,'kind')='adjust' and _n(e,'qty')<0)$q$,
+     $q$select concat_ws(chr(31), i.legacy_id, coalesce(m.legacy_id,''), m.kind, round(m.qty,3)::text, round(m.unit_cost,2)::text, m.legacy_job_id, (m.job_id is not null)::text, m.plate, m.note)
+        from auprom_mt_dev.stock_moves m join auprom_mt_dev.stock_items i on i.garage_id=m.garage_id and i.item_id=m.item_id where m.garage_id=$2$q$],
+    ['ไฟล์รูป media (ref → path ใหม่ garages/<id>/media/)',
+     $q$select distinct r||chr(31)||'garages/'||$2::text||'/media/'||regexp_replace(lower(substr(r,7)),'[^a-z0-9._-]','_','g')||'.txt' from (
+          select r from (
+            select r from jsonb_array_elements($1) j cross join lateral (values (j->'album'),(j->'afterAlbum'),(j->'partsAlbum')) v(arr) cross join lateral unnest(_strs(v.arr)) r
+            union all select r from jsonb_array_elements($1) j cross join lateral jsonb_array_elements(_a(j->'claims')) c cross join lateral unnest(_strs(c->'album')) r where jsonb_typeof(c)='object'
+            union all select r from jsonb_array_elements($1) j cross join lateral jsonb_array_elements(_a(j->'damages')) d cross join lateral unnest(_strs(d->'photos')) r where jsonb_typeof(d)='object'
+            union all select _t(e,'dataUrl') from jsonb_array_elements($1) j cross join lateral jsonb_array_elements(_a(j->'docs')) e where jsonb_typeof(e)='object') a
+          where r like 'media:_%') m$q$,
+     $q$select legacy_ref||chr(31)||storage_path from auprom_mt_dev.media where garage_id=$2 and legacy_ref is not null$q$],
+    ['ไฟล์ข้างเคียง: ประวัติแก้ไขใบงาน',
+     $q$select concat_ws(chr(31), _t(e,'id'), _t(e,'jobNumber'), _t(e,'plate'), _t(e,'action')) from jsonb_array_elements(_a($5->'history')) e where jsonb_typeof(e)='object'$q$,
+     $q$select concat_ws(chr(31), coalesce(legacy_id,''), job_no, plate, action) from auprom_mt_dev.job_history where garage_id=$2$q$],
+    ['ไฟล์ข้างเคียง: เครื่องที่ผูกชื่อ (device seats)',
+     $q$select distinct _t(e,'deviceId') from jsonb_array_elements(_a($5->'deviceSeats')) e where jsonb_typeof(e)='object' and _t(e,'deviceId')<>''$q$,
+     $q$select device_id from auprom_mt_dev.device_seats where garage_id=$2$q$],
+    ['ยอดเงินรวม (ใบงาน + งวดผ่อน + ค่าใช้จ่าย + เคลม)',
+     $q$select concat_ws(chr(31),
+          (select round(coalesce(sum(_n(j,'quotedPrice')),0),2) from jsonb_array_elements($1) j), (select round(coalesce(sum(_n(j,'discount')),0),2) from jsonb_array_elements($1) j),
+          (select round(coalesce(sum(_n(j,'paidAmount')),0),2) from jsonb_array_elements($1) j), (select round(coalesce(sum(_n(j,'approvedAmount')),0),2) from jsonb_array_elements($1) j),
+          (select round(coalesce(sum(_n(e,'amount')),0),2) from jsonb_array_elements($1) j cross join lateral jsonb_array_elements(_a(j->'installments')) e where jsonb_typeof(e)='object'),
+          (select round(coalesce(sum(_n(e,'amount')),0),2) from jsonb_array_elements($1) j cross join lateral jsonb_array_elements(_a(j->'installments')) e where jsonb_typeof(e)='object' and _t(e,'paidAt')<>''),
+          (select round(coalesce(sum(_n(c,'quotedPrice')),0),2) from jsonb_array_elements($1) j cross join lateral jsonb_array_elements(_a(j->'claims')) c where jsonb_typeof(c)='object'),
+          (select round(coalesce(sum(_n(c,'paidAmount')),0),2) from jsonb_array_elements($1) j cross join lateral jsonb_array_elements(_a(j->'claims')) c where jsonb_typeof(c)='object'))$q$,
+     $q$select concat_ws(chr(31),
+          (select round(coalesce(sum(quoted_price),0),2) from auprom_mt_dev.jobs where garage_id=$2), (select round(coalesce(sum(discount),0),2) from auprom_mt_dev.jobs where garage_id=$2),
+          (select round(coalesce(sum(paid_amount),0),2) from auprom_mt_dev.jobs where garage_id=$2), (select round(coalesce(sum(approved_amount),0),2) from auprom_mt_dev.jobs where garage_id=$2),
+          (select round(coalesce(sum(amount),0),2) from auprom_mt_dev.job_installments where garage_id=$2),
+          (select round(coalesce(sum(amount),0),2) from auprom_mt_dev.job_installments where garage_id=$2 and paid_at<>''),
+          (select round(coalesce(sum(quoted_price),0),2) from auprom_mt_dev.claims where garage_id=$2), (select round(coalesce(sum(paid_amount),0),2) from auprom_mt_dev.claims where garage_id=$2))$q$],
+    ['ตารางรับเงิน payments (import ไม่สร้างรายการ — ยอดเงินเดิมอยู่ที่ใบงาน/งวดผ่อน ตามข้อมูลต้นทาง)',
+     $q$select 'none' where false$q$,
+     $q$select 'row' from auprom_mt_dev.payments where garage_id=$2$q$]
+  ];
+
+  for i in 1 .. array_length(specs, 1) loop
+    if specs[i][1] = 'พนักงาน + บทบาท' then
+      execute format($f$with sn as (
+          select lower(btrim(n)) nm, r from (
+            select n, v.r from %s v(k, r) cross join lateral unnest(_strs($3->v.k)) n
+            union all select _t(j,'advisor'), null from jsonb_array_elements($1) j
+            union all select _t(j,'mechanic'), null from jsonb_array_elements($1) j
+            union all select _t(j,'qcBy'), null from jsonb_array_elements($1) j
+            union all select n, null from jsonb_array_elements($1) j cross join lateral jsonb_array_elements(_a(j->'laborLines')) l cross join lateral unnest(_strs(l->'names')) n
+                      where jsonb_typeof(l)='object' and _t(l,'dept') in ('knock','putty','paint','polish','contract')
+          ) q where btrim(n) <> '')
+          select count(*), md5(coalesce(string_agg(t, E'\n' order by t), '')) from (%s) z(t)$f$, roles_sql, specs[i][2])
+        into ec, em using kj, p_garage, shop, p_doc, p_side, b;
+    else
+      execute format($f$select count(*), md5(coalesce(string_agg(t, E'\n' order by t), '')) from (%s) z(t)$f$, specs[i][2])
+        into ec, em using kj, p_garage, shop, p_doc, p_side, b;
+    end if;
+    execute format($f$select count(*), md5(coalesce(string_agg(t, E'\n' order by t), '')) from (%s) z(t)$f$, specs[i][3])
+      into ac, am using kj, p_garage, shop, p_doc, p_side, b;
+    check_name := specs[i][1] || ' — จำนวน'; expected := ec::text; actual := ac::text; ok := ec = ac; return next;
+    check_name := specs[i][1] || ' — checksum'; expected := em; actual := am; ok := em = am; return next;
+  end loop;
+
+  -- รายการที่ import ข้ามหรือปรับตามกติกา (info)
+  check_name := 'ใบงานที่ถูกข้ามเพราะ id ซ้ำ (ต้องเป็น 0 เว้นแต่ยอมรับการข้าม)';
+  expected := '0'; actual := ((select count(*) from jsonb_array_elements(_a(p_doc -> 'jobs')) e where jsonb_typeof(e) = 'object') - jsonb_array_length(kj))::text;
+  ok := expected = actual or p_accept_skips; return next;
+  check_name := 'เลขใบงานซ้ำที่ติดธง duplicate_flag (info)';
+  expected := (select count(*) from (select row_number() over (partition by btrim(_t(e, 'jobNumber')) order by o) rn, btrim(_t(e, 'jobNumber')) n
+                                     from jsonb_array_elements(kj) with ordinality x(e, o)) s where n <> '' and rn > 1)::text;
+  actual := (select count(*) from auprom_mt_dev.jobs where garage_id = p_garage and duplicate_flag)::text;
+  ok := expected = actual; return next;
+  check_name := 'สต็อกรายการที่ถูกข้าม (ไม่มีชื่อ/id ซ้ำ) (ต้องเป็น 0 เว้นแต่ยอมรับการข้าม)';
+  expected := '0';
+  actual := ((select count(*) from jsonb_array_elements(_a(shop -> 'stockItems')) e where jsonb_typeof(e) = 'object')
+             - (select count(*) from auprom_mt_dev.stock_items where garage_id = p_garage))::text;
+  ok := expected = actual or p_accept_skips; return next;
+  check_name := 'สต็อกการเคลื่อนไหวที่ถูกข้าม (item หาย/จำนวนผิด) (ต้องเป็น 0 เว้นแต่ยอมรับการข้าม)';
+  expected := '0';
+  actual := ((select count(*) from jsonb_array_elements(_a(shop -> 'stockMoves')) e where jsonb_typeof(e) = 'object')
+             - (select count(*) from auprom_mt_dev.stock_moves where garage_id = p_garage))::text;
+  ok := expected = actual or p_accept_skips; return next;
+  check_name := 'ค่าแรงที่ถูกข้าม (แผนกไม่รู้จัก) (ต้องเป็น 0 เว้นแต่ยอมรับการข้าม)';
+  expected := '0';
+  actual := ((select count(*) from jsonb_array_elements(kj) j cross join lateral jsonb_array_elements(_a(j -> 'laborLines')) l where jsonb_typeof(l) = 'object')
+             - (select count(*) from auprom_mt_dev.job_labor_lines where garage_id = p_garage))::text;
+  ok := expected = actual or p_accept_skips; return next;
+  check_name := 'รูป/เอกสารที่ยังไม่ผูกไฟล์ media ทั้งที่เป็น media: (ต้องเป็น 0)';
+  expected := '0';
+  actual := ((select count(*) from auprom_mt_dev.job_photos where garage_id = p_garage and ref like 'media:_%' and media_id is null)
+             + (select count(*) from auprom_mt_dev.job_documents where garage_id = p_garage and ref like 'media:_%' and media_id is null))::text;
+  ok := expected = actual; return next;
+  check_name := 'รูปที่ไม่ใช่ media: (ลิงก์ภายนอก/ค่าอื่น) คงค่าเดิม (info)';
+  expected := (select count(*) from auprom_mt_dev.job_photos where garage_id = p_garage and ref <> '' and ref not like 'media:_%')::text;
+  actual := expected; ok := true; return next;
+  return;
+end $$;
+
 -- ───────── สิทธิ์ระดับ role ─────────
 revoke all on schema auprom_mt_dev from public, anon;
 revoke all on all tables in schema auprom_mt_dev from public, anon, authenticated;
@@ -1411,13 +1785,17 @@ grant usage on schema auprom_mt_dev to authenticated, service_role;
 grant select, insert, update, delete on all tables in schema auprom_mt_dev to authenticated, service_role;
 revoke insert, update, delete on auprom_mt_dev.audit_log, auprom_mt_dev.import_batches from authenticated;
 revoke insert, delete on auprom_mt_dev.garages, auprom_mt_dev.app_users from authenticated;
+revoke insert, update, delete on auprom_mt_dev.platform_admins from authenticated;
 revoke update on auprom_mt_dev.app_users from authenticated;
 grant update (display_name) on auprom_mt_dev.app_users to authenticated;
 grant usage on all sequences in schema auprom_mt_dev to service_role;
 grant execute on function auprom_mt_dev.current_user_id(), auprom_mt_dev.active_garage_id(), auprom_mt_dev.has_access(uuid, uuid, text[]),
   auprom_mt_dev.has_job_read(uuid, uuid, uuid), auprom_mt_dev.is_member(uuid), auprom_mt_dev.shares_garage(uuid),
-  auprom_mt_dev.next_doc_no(uuid, uuid, text, text, integer), auprom_mt_dev.create_garage(text, text, text, text) to authenticated, service_role;
+  auprom_mt_dev.next_doc_no(uuid, uuid, text, text, integer), auprom_mt_dev.is_platform_admin(),
+  auprom_mt_dev.create_garage(text, text, text, text, text), auprom_mt_dev.platform_list_garages(),
+  auprom_mt_dev.platform_set_garage_status(uuid, text) to authenticated, service_role;
 grant execute on function auprom_mt_dev.ensure_app_user(uuid, text, text), auprom_mt_dev.import_garage_json(jsonb, text, text, jsonb),
-  auprom_mt_dev.undo_import(uuid) to service_role;
+  auprom_mt_dev.undo_import(uuid), auprom_mt_dev.reconcile_garage_json(jsonb, uuid, jsonb, boolean),
+  auprom_mt_dev.grant_platform_admin(text, text), auprom_mt_dev.revoke_platform_admin(text) to service_role;
 
 commit;

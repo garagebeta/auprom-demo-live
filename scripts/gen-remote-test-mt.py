@@ -32,6 +32,9 @@ insert into ids values ('batch_a', {S}.import_garage_json({dq(a)}::jsonb, 'mt-sm
 insert into ids values ('batch_b', {S}.import_garage_json({dq(b)}::jsonb, 'mt-smoke-b', 'owner-b@example.test'));
 insert into r (name, ok, detail) select 'import A jobs=3 dup=1', count(*) = 3 and count(*) filter (where duplicate_flag) = 1, count(*)::text from {S}.jobs where garage_id = {GA};
 insert into r (name, ok, detail) select 'import B jobs=2', count(*) = 2, count(*)::text from {S}.jobs where garage_id = {GB};
+insert into r (name, ok, detail) select 'reconcile A: every check matches (skips accepted)', count(*) = 0, coalesce(string_agg(check_name, '; '), '') from {S}.reconcile_garage_json({dq(a)}::jsonb, {GA}, {dq(side)}::jsonb, true) where not ok;
+insert into r (name, ok, detail) select 'reconcile B: every check matches (skips accepted)', count(*) = 0, coalesce(string_agg(check_name, '; '), '') from {S}.reconcile_garage_json({dq(b)}::jsonb, {GB}, '{{}}'::jsonb, true) where not ok;
+insert into r (name, ok, detail) select 'platform_admins table exists and is empty', count(*) = 0, count(*)::text from {S}.platform_admins;
 update {S}.app_users set auth_user_id = '{OA}' where email = 'owner-a@example.test';
 update {S}.app_users set auth_user_id = '{OB}' where email = 'owner-b@example.test';
 select {S}.ensure_app_user('{MULTI}', 'multi@example.test'), {S}.ensure_app_user('{VIEW}', 'viewer@example.test'), {S}.ensure_app_user('{MECH}', 'mech@example.test');
@@ -81,6 +84,32 @@ with u as (update {S}.jobs set notes = 'viewer edit' returning 1) insert into r 
 {back()}
 {as_user(MECH, "select v from ids where k='ga'")}
 insert into r (name, ok, detail) select 'mechanic sees only assigned job j1', string_agg(legacy_id, ',') = 'j1', string_agg(legacy_id, ',') from {S}.jobs;
+insert into r (name, ok, detail) select 'mechanic reads 0 stock items', count(*) = 0, count(*)::text from {S}.stock_items;
+insert into r (name, ok, detail) select 'mechanic reads 0 stock moves', count(*) = 0, count(*)::text from {S}.stock_moves;
+do $x$ begin
+  insert into {S}.stock_items (garage_id, branch_id, name) values ((select v from ids where k='ga'), (select branch_id from {S}.branches where garage_id = (select v from ids where k='ga')), 'mechanic stock');
+  insert into r (name, ok, detail) values ('mechanic cannot insert stock', false, 'insert succeeded');
+exception when insufficient_privilege then
+  insert into r (name, ok, detail) values ('mechanic cannot insert stock', true, sqlerrm);
+end $x$;
+with u as (update {S}.stock_items set qty = qty + 1 returning 1) insert into r (name, ok, detail) select 'mechanic cannot update stock', count(*) = 0, count(*)::text from u;
+with d as (delete from {S}.stock_items returning 1) insert into r (name, ok, detail) select 'mechanic cannot delete stock', count(*) = 0, count(*)::text from d;
+{back()}
+{as_user(MULTI, "select v from ids where k='ga'")}
+insert into r (name, ok, detail) select 'advisor (clerk) reads stock', count(*) > 0, count(*)::text from {S}.stock_items;
+{back()}
+{as_user(VIEW, "select v from ids where k='ga'")}
+insert into r (name, ok, detail) select 'viewer reads stock', count(*) > 0, count(*)::text from {S}.stock_items;
+with u as (update {S}.stock_items set qty = qty + 1 returning 1) insert into r (name, ok, detail) select 'viewer cannot update stock', count(*) = 0, count(*)::text from u;
+{back()}
+{as_user(OA, "select v from ids where k='ga'")}
+do $x$ begin
+  perform {S}.create_garage('mt-smoke-c', 'smoke c');
+  insert into r (name, ok, detail) values ('garage owner (not platform admin) cannot create a garage', false, 'create succeeded');
+exception when insufficient_privilege then
+  insert into r (name, ok, detail) values ('garage owner (not platform admin) cannot create a garage', true, sqlerrm);
+end $x$;
+insert into r (name, ok, detail) select 'owner A can read own stock', count(*) > 0, count(*)::text from {S}.stock_items;
 {back()}
 do $x$ begin
   insert into {S}.jobs (garage_id, branch_id, job_no, customer_id)

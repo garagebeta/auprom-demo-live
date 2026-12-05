@@ -15,6 +15,7 @@ import {
   BarChart3,
   BookOpen,
   History,
+  Building2,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useGarage } from "@/lib/store";
@@ -101,6 +102,9 @@ function CloudSync({ compact }: { compact?: boolean }) {
 
 export function AppShell({ children }: { children: ReactNode }) {
   const pathname = useRouterState({ select: (s) => s.location.pathname });
+  const access = useGarage((s) => s.access);
+  // ช่าง/ผู้รับเหมา (ไม่มีสิทธิ์อ่านสต็อก) ไม่เห็นเมนูสต็อกเลย
+  const nav = SIDE_NAV.filter((item) => item.to !== "/stock" || access.stockRead);
   const shop = useGarage((s) => s.shop);
   const cloudNote = useGarage((s) => s.cloudNote);
   const user = useCurrentUser();
@@ -180,6 +184,12 @@ export function AppShell({ children }: { children: ReactNode }) {
           <DeviceNameButton compact />
           <QueueAlerts compact />
           <CloudSync compact />
+          {access.tenant ? (
+            <Link to="/garages" className={cn("head-icon", navActive("/garages", pathname) && "is-active")} aria-label="สลับอู่">
+              <Building2 className="size-5" />
+              <span className="dock-tip">สลับอู่</span>
+            </Link>
+          ) : null}
           <Link to="/customers" className={cn("head-icon", navActive("/customers", pathname) && "is-active")} aria-label="ลูกค้า">
             <Users className="size-5" />
             <span className="dock-tip">ลูกค้า</span>
@@ -235,12 +245,12 @@ export function AppShell({ children }: { children: ReactNode }) {
           <span
             className="dock-indicator"
             style={{
-              width: `calc((100% - 0.56rem) / ${SIDE_NAV.length})`,
-              transform: `translateX(${Math.max(0, SIDE_NAV.findIndex((item) => navActive(item.to, pathname))) * 100}%)`,
+              width: `calc((100% - 0.56rem) / ${nav.length})`,
+              transform: `translateX(${Math.max(0, nav.findIndex((item) => navActive(item.to, pathname))) * 100}%)`,
             }}
           />
           <ul className="dock-row">
-            {SIDE_NAV.map((item) => {
+            {nav.map((item) => {
               const active = navActive(item.to, pathname);
               const Icon = item.icon;
               return (
