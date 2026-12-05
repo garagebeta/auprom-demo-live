@@ -664,6 +664,7 @@ async function writeBlob(
     if (plan) {
       next.savedAt = existing?.savedAt || next.savedAt;
       for (const job of plan) next.savedAt = await mtSaveJob(who, owner.garageId, job);
+      await recordHistoryAfterSave(owner, existing, next);
       forgetBlob(owner.ownerKey);
       if (plan.length && backup === "auto") await maybeDailySnapshot(owner, next);
       return next;
@@ -685,6 +686,7 @@ async function writeBlob(
       if (err instanceof MtConflictError) throw new Error("CONFLICT");
       throw err;
     }
+    await recordHistoryAfterSave(owner, existing, next);
   } else {
     await storageUpload(path, JSON.stringify(next));
   }
@@ -697,6 +699,16 @@ async function writeBlob(
   forgetBlob(owner.ownerKey);
   if (backup === "auto") await maybeDailySnapshot(owner, next);
   return next;
+}
+
+/** โหมดฐานข้อมูล: ทุกการบันทึกที่สำเร็จเขียนประวัติ (ใคร/เมื่อไร/อะไร) ลง job_history ของอู่นั้น — ไม่ throw */
+async function recordHistoryAfterSave(owner: ShopOwner, existing: GarageBlob | null, next: GarageBlob): Promise<void> {
+  try {
+    const { recordSaveHistory } = await import("@/lib/history.server");
+    await recordSaveHistory(owner, existing, next);
+  } catch (err) {
+    console.error("history after save", err);
+  }
 }
 
 export async function patchGarageBlob(

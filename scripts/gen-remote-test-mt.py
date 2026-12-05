@@ -141,6 +141,30 @@ do $x$ begin
 exception when insufficient_privilege then
   insert into r (name, ok, detail) values ('mechanic cannot create a job', true, sqlerrm);
 end $x$;
+select {S}.app_append_history(jsonb_build_object('id', 'smoke-h-mech', 'jobId', (select id from mine order by id limit 1), 'jobNumber', 'SMK-1', 'action', 'update',
+  'actor', jsonb_build_object('email', 'forged@evil.test', 'staffName', 'ช่างทดสอบ'), 'changes', jsonb_build_array(jsonb_build_object('field','notes','label','หมายเหตุ','from','','to','x','kind','other'))));
+insert into r (name, ok, detail) select 'history: mechanic appends for assigned job, email forced from login', count(*) = 1 and min(e -> 'actor' ->> 'email') = 'mech@example.test', count(*)::text from jsonb_array_elements({S}.app_read_history('2000-01-01', '2100-01-01')) e where e ->> 'id' = 'smoke-h-mech';
+do $x$ begin
+  perform {S}.app_append_history(jsonb_build_object('id', 'smoke-h-bad', 'jobId', (select id from jx where id not in (select id from mine) order by id limit 1), 'action', 'update'));
+  insert into r (name, ok, detail) values ('history: mechanic cannot append for unassigned job', false, 'append succeeded');
+exception when insufficient_privilege then
+  insert into r (name, ok, detail) values ('history: mechanic cannot append for unassigned job', true, sqlerrm);
+end $x$;
+insert into r (name, ok, detail) select 'history: mechanic reads only own-job entries', count(*) >= 1 and bool_and(e ->> 'jobId' in (select id from mine)), count(*)::text from jsonb_array_elements({S}.app_read_history('2000-01-01', '2100-01-01')) e;
+{back()}
+{as_user(OA, "select v from ids where k='ga'")}
+insert into r (name, ok, detail) select 'history: owner A reads imported (h1) + mechanic entry', count(*) filter (where e ->> 'id' = 'h1') = 1 and count(*) filter (where e ->> 'id' = 'smoke-h-mech') = 1, count(*)::text from jsonb_array_elements({S}.app_read_history('2000-01-01', '2100-01-01')) e;
+{back()}
+{as_user(OB, "select v from ids where k='gb'")}
+insert into r (name, ok, detail) select 'history: owner B sees no history of A', count(*) = 0, count(*)::text from jsonb_array_elements({S}.app_read_history('2000-01-01', '2100-01-01')) e;
+do $x$ begin
+  perform {S}.app_read_history('2000-01-01', '2100-01-01');
+  perform set_config('app.garage_id', (select v::text from ids where k='ga'), false);
+  perform {S}.app_read_history('2000-01-01', '2100-01-01');
+  insert into r (name, ok, detail) values ('history: owner B cannot read A by switching garage', false, 'read succeeded');
+exception when insufficient_privilege then
+  insert into r (name, ok, detail) values ('history: owner B cannot read A by switching garage', true, sqlerrm);
+end $x$;
 {back()}
 insert into r (name, ok, detail) select 'all 3 A jobs still exist after mechanic save', count(*) = 3, count(*)::text from {S}.jobs where garage_id = (select v from ids where k='ga');
 insert into r (name, ok, detail) select 'unassigned job untouched', count(*) = 0, count(*)::text from {S}.jobs where notes = 'mech sneaky';

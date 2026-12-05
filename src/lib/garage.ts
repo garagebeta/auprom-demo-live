@@ -1026,7 +1026,8 @@ export const saveJobFn = createServerFn({ method: "POST" })
     let historyEntry: import("@/lib/history").HistoryEntry | null = null;
     let historyError: unknown = null;
     let jobNumberNote = "";
-    const saved = await patchGarageBlob(owner, async (g) => {
+    const { runHistoryScope, setHistoryActorHint } = await import("@/lib/mt/history-scope");
+    const saved = await runHistoryScope(() => patchGarageBlob(owner, async (g) => {
       const { resolveActor, diffJob, createEntry, historyEntry: makeEntry, jobActor } = await import("@/lib/history.server");
       const prev = g.jobs.find((j) => j.id === jobData.id);
       const entering = prev?.status !== "qc" && jobData.status === "qc";
@@ -1042,6 +1043,7 @@ export const saveJobFn = createServerFn({ method: "POST" })
         qcHookOn = true;
       }
       const actor = resolveActor(g.shop, await bindCreator(owner, g.shop.creators, data.actor), owner.email);
+      setHistoryActorHint({ staffName: actor.staffName, deviceLabel: actor.deviceLabel });
       const stale = (g.savedAt || "") !== (data.seenSavedAt || "");
       const next = {
         ...jobData,
@@ -1134,13 +1136,14 @@ export const saveJobFn = createServerFn({ method: "POST" })
       const i = g.jobs.findIndex((j) => j.id === next.id);
       const jobs = i >= 0 ? g.jobs.map((j) => (j.id === next.id ? next : j)) : [next, ...g.jobs];
       return { ...g, jobs };
-    });
+    }));
     const stored = saved.jobs.find((j) => j.id === jobData.id);
     try {
       if (historyError) throw historyError;
       if (historyEntry) {
-        const { appendHistory } = await import("@/lib/history.server");
-        await appendHistory(owner, historyEntry);
+        // โหมดฐานข้อมูล: writeBlob เขียนประวัติให้เองทุกการบันทึก (ไม่เขียนซ้ำที่นี่)
+        const { appendHistory, historyInDb } = await import("@/lib/history.server");
+        if (!historyInDb(owner)) await appendHistory(owner, historyEntry);
       }
     } catch (err) {
       const { noteHistoryGap } = await import("@/lib/history.server");
@@ -1188,17 +1191,26 @@ export const deleteJobFn = createServerFn({ method: "POST" })
     const owner = await ownerFromAuth(ctx(context));
     let removed: Job | undefined;
     let shop = emptyShop();
-    await patchGarageBlob(owner, (g) => {
-      removed = g.jobs.find((j) => j.id === data.id);
-      shop = g.shop;
-      return { ...g, jobs: g.jobs.filter((j) => j.id !== data.id) };
-    });
+    const { runHistoryScope, setHistoryActorHint } = await import("@/lib/mt/history-scope");
+    await runHistoryScope(() =>
+      patchGarageBlob(owner, async (g) => {
+        removed = g.jobs.find((j) => j.id === data.id);
+        shop = g.shop;
+        const hint = data.actor ?? { staffName: "", deviceLabel: "", deviceId: "" };
+        const bound = await bindCreator(owner, g.shop.creators, hint);
+        setHistoryActorHint({ staffName: bound.staffName, deviceLabel: bound.deviceLabel });
+        return { ...g, jobs: g.jobs.filter((j) => j.id !== data.id) };
+      }),
+    );
     try {
       if (removed) {
-        const { resolveActor, deleteEntry, appendHistory } = await import("@/lib/history.server");
-        const hint = data.actor ?? { staffName: "", deviceLabel: "", deviceId: "" };
-        const actor = resolveActor(shop, await bindCreator(owner, shop.creators, hint), owner.email);
-        await appendHistory(owner, deleteEntry(removed, actor));
+        const { resolveActor, deleteEntry, appendHistory, historyInDb } = await import("@/lib/history.server");
+        // โหมดฐานข้อมูล: writeBlob เขียนประวัติ "ลบใบงาน" ให้เองแล้ว
+        if (!historyInDb(owner)) {
+          const hint = data.actor ?? { staffName: "", deviceLabel: "", deviceId: "" };
+          const actor = resolveActor(shop, await bindCreator(owner, shop.creators, hint), owner.email);
+          await appendHistory(owner, deleteEntry(removed, actor));
+        }
       }
     } catch (err) {
       const { noteHistoryGap } = await import("@/lib/history.server");

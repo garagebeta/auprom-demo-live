@@ -687,6 +687,9 @@ create table if not exists auprom_mt_dev.job_history (
   foreign key (garage_id, branch_id) references auprom_mt_dev.branches (garage_id, branch_id) on delete set null (branch_id)
 );
 create index if not exists auprom_mt_dev_job_history_at_idx on auprom_mt_dev.job_history (garage_id, at desc);
+-- id ใบงานเดิม (ตัวอักษร) — รายการประวัติของใบงานที่ถูกลบแล้วยังบอกได้ว่าเป็นใบไหน
+alter table auprom_mt_dev.job_history add column if not exists job_legacy_id text not null default '';
+create unique index if not exists auprom_mt_dev_job_history_legacy_uq on auprom_mt_dev.job_history (garage_id, legacy_id) where legacy_id is not null;
 
 create table if not exists auprom_mt_dev.audit_log (
   garage_id  uuid not null references auprom_mt_dev.garages (garage_id) on delete cascade,
@@ -1429,8 +1432,8 @@ begin
   on conflict (garage_id, branch_id, doc_type, prefix) do update set last_number = greatest(auprom_mt_dev.job_counters.last_number, excluded.last_number);
 
   -- ไฟล์ข้างเคียง
-  insert into auprom_mt_dev.job_history (garage_id, legacy_id, branch_id, job_id, job_no, plate, action, actor, advisor, crew, created_by_name, changes, at)
-    select g, nullif(auprom_mt_dev._t(e, 'id'), ''), b, (job_map ->> auprom_mt_dev._t(e, 'jobId'))::uuid, auprom_mt_dev._t(e, 'jobNumber'),
+  insert into auprom_mt_dev.job_history (garage_id, legacy_id, branch_id, job_id, job_legacy_id, job_no, plate, action, actor, advisor, crew, created_by_name, changes, at)
+    select g, nullif(auprom_mt_dev._t(e, 'id'), ''), b, (job_map ->> auprom_mt_dev._t(e, 'jobId'))::uuid, auprom_mt_dev._t(e, 'jobId'), auprom_mt_dev._t(e, 'jobNumber'),
            auprom_mt_dev._t(e, 'plate'), auprom_mt_dev._t(e, 'action'),
            case when jsonb_typeof(e -> 'actor') = 'object' then e -> 'actor' else '{}'::jsonb end,
            auprom_mt_dev._t(e, 'advisor'), auprom_mt_dev._strs(e -> 'crew'), auprom_mt_dev._t(e, 'createdByName'), auprom_mt_dev._a(e -> 'changes'),
@@ -2201,6 +2204,74 @@ begin
   return mid;
 end $$;
 
+-- ───────── ประวัติการแก้ไข (history) ─────────
+-- app_append_history: บันทึกรายการประวัติ 1 รายการของอู่ที่เลือก (ผู้ใช้ที่บันทึกใบงานนั้นได้ — รวมช่าง/ผู้รับเหมาเฉพาะใบที่เห็น)
+--   อีเมลผู้แก้ถูกตั้งจากบัญชีที่ล็อกอินอยู่เสมอ (ไม่เชื่อค่าที่ส่งมา) ; id เดิมซ้ำ = ไม่เพิ่มซ้ำ
+-- app_read_history: อ่านประวัติช่วงเวลา — ผู้ใช้ทั่วไปเห็นทั้งอู่ ช่าง/ผู้รับเหมาเห็นเฉพาะใบงานที่มอบหมาย (RLS ของ job_history ใช้กับการอ่านตรง ฟังก์ชันนี้ใช้ has_job_read แบบเดียวกัน)
+create or replace function auprom_mt_dev.app_append_history(p_entry jsonb) returns text
+language plpgsql security definer set search_path = pg_catalog, auprom_mt_dev as $$
+#variable_conflict use_column
+declare
+  g uuid := auprom_mt_dev.active_garage_id();
+  me uuid := auprom_mt_dev.current_user_id();
+  lid text; eid text; jid uuid; b uuid; who text; act jsonb; ch jsonb;
+begin
+  if g is null then raise exception 'ยังไม่ได้เลือกอู่' using errcode = '42501'; end if;
+  if jsonb_typeof(p_entry) is distinct from 'object' then raise exception 'รายการประวัติไม่ถูกต้อง'; end if;
+  perform 1 from auprom_mt_dev.garages where garage_id = g and status = 'active';
+  if not found then raise exception 'ไม่มีสิทธิ์บันทึกประวัติของอู่นี้' using errcode = '42501'; end if;
+  lid := btrim(coalesce(p_entry ->> 'jobId', ''));
+  eid := nullif(btrim(coalesce(p_entry ->> 'id', '')), '');
+  if lid = '' or eid is null then raise exception 'รายการประวัติต้องมี id และ jobId'; end if;
+  select job_id, branch_id into jid, b from auprom_mt_dev.jobs where garage_id = g and legacy_id = lid;
+  if jid is not null then
+    if not auprom_mt_dev.has_job_read(g, b, jid)
+       or not auprom_mt_dev.has_access(g, b, '{owner,manager,creator,accountant,advisor,qc_inspector,mechanic,contractor}'::text[]) then
+      raise exception 'ไม่มีสิทธิ์บันทึกประวัติใบงานนี้' using errcode = '42501';
+    end if;
+  else
+    -- ใบงานถูกลบแล้ว/ยังไม่มี: เฉพาะบทบาทที่แก้ทั้งอู่ได้
+    select branch_id into b from auprom_mt_dev.branches where garage_id = g and is_main;
+    if b is null or not auprom_mt_dev.has_access(g, b, '{owner,manager,creator,accountant,advisor,qc_inspector}'::text[]) then
+      raise exception 'ไม่มีสิทธิ์บันทึกประวัติใบงานนี้' using errcode = '42501';
+    end if;
+  end if;
+  select email into who from auprom_mt_dev.app_users where user_id = me;
+  act := case when jsonb_typeof(p_entry -> 'actor') = 'object' then p_entry -> 'actor' else '{}'::jsonb end;
+  act := act || jsonb_build_object('email', coalesce(who, ''));
+  ch := case when jsonb_typeof(p_entry -> 'changes') = 'array' then p_entry -> 'changes' else '[]'::jsonb end;
+  insert into auprom_mt_dev.job_history (garage_id, legacy_id, branch_id, job_id, job_legacy_id, job_no, plate, action, actor, advisor, crew, created_by_name, changes, at)
+  values (g, eid, b, jid, lid, left(auprom_mt_dev._t(p_entry, 'jobNumber'), 40), left(auprom_mt_dev._t(p_entry, 'plate'), 40),
+          left(auprom_mt_dev._t(p_entry, 'action'), 20), act, left(auprom_mt_dev._t(p_entry, 'advisor'), 80), auprom_mt_dev._strs(p_entry -> 'crew'),
+          left(auprom_mt_dev._t(p_entry, 'createdByName'), 80), ch, coalesce(auprom_mt_dev._ts(p_entry ->> 'at'), now()))
+  on conflict (garage_id, legacy_id) where legacy_id is not null do nothing;
+  return eid;
+end $$;
+
+create or replace function auprom_mt_dev.app_read_history(p_from timestamptz, p_to timestamptz) returns jsonb
+language plpgsql stable security definer set search_path = pg_catalog, auprom_mt_dev as $$
+declare g uuid := auprom_mt_dev.active_garage_id();
+begin
+  if g is null then raise exception 'ยังไม่ได้เลือกอู่' using errcode = '42501'; end if;
+  if not auprom_mt_dev.has_access(g, null, '{owner,manager,creator,accountant,advisor,qc_inspector,viewer,mechanic,contractor}'::text[]) then
+    raise exception 'ไม่มีสิทธิ์ดูประวัติของอู่นี้' using errcode = '42501';
+  end if;
+  return coalesce((
+    select jsonb_agg(jsonb_build_object(
+             'id', coalesce(h.legacy_id, h.entry_id::text),
+             'at', auprom_mt_dev._iso(h.at),
+             'jobId', coalesce(nullif(h.job_legacy_id, ''), j.legacy_id, ''),
+             'jobNumber', h.job_no, 'plate', h.plate, 'advisor', h.advisor, 'crew', to_jsonb(h.crew),
+             'createdByName', h.created_by_name, 'actor', h.actor, 'action', h.action, 'changes', h.changes) order by h.at desc)
+    from (select * from auprom_mt_dev.job_history
+           where garage_id = g and at >= p_from and at < p_to
+           order by at desc limit 5000) h
+    left join auprom_mt_dev.jobs j on j.garage_id = h.garage_id and j.job_id = h.job_id
+    where auprom_mt_dev.has_access(g, h.branch_id, '{owner,manager,creator,accountant,advisor,qc_inspector,viewer}'::text[])
+       or (h.job_id is not null and auprom_mt_dev.has_job_read(g, h.branch_id, h.job_id))
+  ), '[]'::jsonb);
+end $$;
+
 -- ───────── สิทธิ์ระดับ role ─────────
 revoke all on schema auprom_mt_dev from public, anon;
 revoke all on all tables in schema auprom_mt_dev from public, anon, authenticated;
@@ -2219,7 +2290,8 @@ grant execute on function auprom_mt_dev.current_user_id(), auprom_mt_dev.active_
   auprom_mt_dev.create_garage(text, text, text, text, text), auprom_mt_dev.platform_list_garages(),
   auprom_mt_dev.platform_set_garage_status(uuid, text), auprom_mt_dev._iso(timestamptz), auprom_mt_dev.app_export_garage(uuid),
   auprom_mt_dev._export_job(auprom_mt_dev.jobs), auprom_mt_dev._export_claim(auprom_mt_dev.claims), auprom_mt_dev.app_save_garage(jsonb, text),
-  auprom_mt_dev.app_save_job(jsonb), auprom_mt_dev.app_set_member(text, text, uuid, boolean) to authenticated, service_role;
+  auprom_mt_dev.app_save_job(jsonb), auprom_mt_dev.app_append_history(jsonb), auprom_mt_dev.app_read_history(timestamptz, timestamptz),
+  auprom_mt_dev.app_set_member(text, text, uuid, boolean) to authenticated, service_role;
 grant execute on function auprom_mt_dev.ensure_app_user(uuid, text, text), auprom_mt_dev.import_garage_json(jsonb, text, text, jsonb),
   auprom_mt_dev.undo_import(uuid), auprom_mt_dev.reconcile_garage_json(jsonb, uuid, jsonb, boolean),
   auprom_mt_dev.grant_platform_admin(text, text), auprom_mt_dev.revoke_platform_admin(text) to service_role;

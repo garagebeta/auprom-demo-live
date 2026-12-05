@@ -12,7 +12,11 @@ import {
   roleOfName,
 } from "@/lib/history";
 import { storageCreate, storageDownload, storageList } from "@/lib/object-storage.server";
+import { mtAppendHistory, mtEnabled, mtReadHistory } from "@/lib/mt/mt-db.server";
+import { monthRangeBangkok, planHistoryEntries } from "@/lib/mt/history-plan";
+import { historyScope } from "@/lib/mt/history-scope";
 import type { Customer, Job, ShopInfo } from "@/lib/types";
+import type { GarageBlob } from "@/lib/garage-cloud.server";
 
 const MONEY_PAY_LABEL: Record<string, string> = {
   due: "ค้างชำระ",
@@ -199,7 +203,16 @@ function monthFolder(ownerKey: string, month: string): string {
   return `${shopFolder(ownerKey)}/history/${month}`;
 }
 
+/** โหมดฐานข้อมูล (หลายอู่): ประวัติเก็บในตาราง job_history (มี garage_id + RLS) แทนไฟล์ในที่เก็บ */
+export function historyInDb(owner: ShopOwner): boolean {
+  return mtEnabled() && !!owner.garageId;
+}
+
 export async function appendHistory(owner: ShopOwner, entry: HistoryEntry): Promise<void> {
+  if (historyInDb(owner)) {
+    await mtAppendHistory({ userId: owner.userId, email: owner.email }, owner.garageId!, entry);
+    return;
+  }
   // ไฟล์ละรายการ: Storage ไม่เคารพ If-Match ถ้าเขียนไฟล์เดือนทับกัน รายการที่มาก่อนจะหาย
   const folder = monthFolder(owner.ownerKey, bangkokMonth(new Date(entry.at)));
   let next = entry;
@@ -267,6 +280,62 @@ function parseEntry(raw: string): HistoryEntry | null {
 
 export async function readHistoryMonth(owner: ShopOwner, month: string): Promise<HistoryEntry[]> {
   if (!/^\d{4}-\d{2}$/.test(month)) return [];
+  if (!historyInDb(owner)) return readHistoryFiles(owner, month);
+  const range = monthRangeBangkok(month);
+  if (!range) return [];
+  const rows = await mtReadHistory({ userId: owner.userId, email: owner.email }, owner.garageId!, range.from, range.to);
+  const byId = new Map<string, HistoryEntry>();
+  for (const row of rows) {
+    const entry = parseEntry(JSON.stringify(row));
+    if (entry) byId.set(entry.id, entry);
+  }
+  // รายการเก่าที่เคยเก็บเป็นไฟล์ (ก่อนย้ายมาเก็บในฐานข้อมูล) ยังแสดงต่อ — หน้าจอยังกรองตามบทบาท/ชื่อช่างเหมือนเดิม (canSeeHistory)
+  try {
+    for (const entry of await readHistoryFiles(owner, month)) if (!byId.has(entry.id)) byId.set(entry.id, entry);
+  } catch (err) {
+    console.error("history legacy files", err);
+  }
+  return [...byId.values()].sort((a, b) => b.at.localeCompare(a.at));
+}
+
+/**
+ * โหมดฐานข้อมูล: บันทึกประวัติของ "ทุกการบันทึก" จากใบงานก่อน/หลัง (เรียกจาก writeBlob หลังบันทึกสำเร็จ)
+ * ใหม่ = สร้าง, ต่าง = แก้ (เฉพาะที่ diffJob เห็น), หาย = ลบ ; ผู้แก้ = บัญชีที่ล็อกอิน (+ ชื่อช่าง/เครื่องที่ handler ส่งมา)
+ * ไม่ throw: เขียนประวัติไม่ได้ต้องไม่ทำให้การบันทึกงานล้ม → จดช่องว่างไว้
+ */
+export async function recordSaveHistory(owner: ShopOwner, existing: GarageBlob | null | undefined, next: GarageBlob): Promise<number> {
+  if (!historyInDb(owner) || !existing) return 0;
+  let written = 0;
+  try {
+    const hint = historyScope()?.actorHint ?? {};
+    const actor = resolveActor(existing.shop, hint, owner.email);
+    const { entries, skipped } = planHistoryEntries(existing.jobs, next.jobs, {
+      created: (job) => createEntry(job, actor),
+      deleted: (job) => deleteEntry(job, actor),
+      changed: (prev, job) => {
+        const changes = diffJob(prev, job, next.customers);
+        if (changes.length === 0) return null;
+        const kind = changes.every((change) => change.kind === changes[0]?.kind) ? changes[0]!.kind : "other";
+        return historyEntry(job, actor, kind, changes);
+      },
+    });
+    for (const entry of entries) {
+      try {
+        await appendHistory(owner, entry);
+        written += 1;
+      } catch (err) {
+        await noteHistoryGap(owner, entry.jobId, err instanceof Error ? err.message : "ประวัติไม่ถูกบันทึก");
+      }
+    }
+    if (skipped > 0) await noteHistoryGap(owner, "", `บันทึกครั้งเดียวมีใบงานเปลี่ยนมาก: ข้ามประวัติ ${skipped} รายการ`);
+  } catch (err) {
+    console.error("history record", err);
+    await noteHistoryGap(owner, "", err instanceof Error ? err.message : "ประวัติไม่ถูกบันทึก");
+  }
+  return written;
+}
+
+async function readHistoryFiles(owner: ShopOwner, month: string): Promise<HistoryEntry[]> {
   const prefix = `${monthFolder(owner.ownerKey, month)}/`;
   const names: string[] = [];
   for (let offset = 0; offset < 5000; offset += 1000) {

@@ -121,6 +121,22 @@ export async function mtSaveJob(who: MtIdentity, garageId: string, job: unknown)
   });
 }
 
+/** เขียนรายการประวัติ 1 รายการ (อีเมลผู้แก้ถูกตั้งจากบัญชีที่ล็อกอินในฐานข้อมูล) — สิทธิ์ตรวจใน app_append_history */
+export async function mtAppendHistory(who: MtIdentity, garageId: string, entry: unknown): Promise<void> {
+  await asUser(who, garageId, async (query, s) => {
+    await query(`select ${s}.app_append_history($1::jsonb)`, [JSON.stringify(entry)]);
+  });
+}
+
+/** อ่านประวัติช่วง [from, to) — ช่าง/ผู้รับเหมาได้เฉพาะใบที่ตนเห็น (ตรวจใน app_read_history) */
+export async function mtReadHistory(who: MtIdentity, garageId: string, from: string, to: string): Promise<unknown[]> {
+  return asUser(who, garageId, async (query, s) => {
+    const rows = await query<{ h: unknown }>(`select ${s}.app_read_history($1::timestamptz, $2::timestamptz) as h`, [from, to]);
+    const h = rows[0]?.h;
+    return Array.isArray(h) ? h : [];
+  });
+}
+
 export async function mtCreateGarage(who: MtIdentity, input: { slug: string; name: string; ownerEmail: string | null }): Promise<GarageRef> {
   return asUser(who, null, async (query, s) => {
     const rows = await query<{ id: string }>(`select ${s}.create_garage($1, $2, 'HQ', 'สำนักงานใหญ่', $3)::text as id`, [
