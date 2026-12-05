@@ -202,6 +202,31 @@ export async function writeMedia(owner: ShopOwner, dataUrl: string): Promise<str
   return `media:${id}`;
 }
 
+/**
+ * เว็บสาธิตโหมดฐานข้อมูล: นำเข้ารูปที่คัดลอกจากระบบจริง (เจ้าของอู่เท่านั้น) — เขียนลงที่เก็บไฟล์ของแอปใต้โฟลเดอร์อู่
+ * ทุกไฟล์ต้องผ่าน rejectMediaItem (id = sha256 ของเนื้อหา) ; ไม่ใช่โหมดฐานข้อมูล = ปฏิเสธ
+ */
+export async function importVerifiedMedia(owner: ShopOwner, items: unknown[]): Promise<{ saved: number; rejected: { id: string; reason: string }[] }> {
+  if (!mtEnabled()) throw new Error("ใช้ได้เฉพาะเว็บสาธิตโหมดฐานข้อมูล");
+  if (!owner.garageId || !owner.tenant) throw new Error("กรุณาเลือกอู่ก่อน");
+  assertCan(owner.tenant, owner.garageId, null, "owner");
+  const { rejectMediaItem, MEDIA_IMPORT_MAX_ITEMS } = await import("@/lib/mt/media-import");
+  if (!Array.isArray(items) || items.length > MEDIA_IMPORT_MAX_ITEMS) throw new Error(`ส่งได้ครั้งละไม่เกิน ${MEDIA_IMPORT_MAX_ITEMS} ไฟล์`);
+  const rejected: { id: string; reason: string }[] = [];
+  let saved = 0;
+  for (const item of items) {
+    const reason = rejectMediaItem(item);
+    const { id, body } = (item ?? {}) as { id?: unknown; body?: unknown };
+    if (reason) {
+      rejected.push({ id: typeof id === "string" ? id.slice(0, 40) : "", reason });
+      continue;
+    }
+    await storageUpload(mediaObjectPath(owner.ownerKey, id as string), body as string, "text/plain");
+    saved += 1;
+  }
+  return { saved, rejected };
+}
+
 function blobWeight(blob: GarageBlob): number {
   return blob.jobs.length * 1000 + blob.customers.length;
 }

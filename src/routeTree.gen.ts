@@ -28,6 +28,7 @@ import { Route as SheetRouteImport } from './routes/sheet'
 import { Route as StockRouteImport } from './routes/stock'
 import { Route as JobsJobIdRouteImport } from './routes/jobs.$jobId'
 import { Route as ApiAuthSplatRouteImport } from './routes/api/auth/$'
+import { Route as ApiDemoMediaImportRouteImport } from './routes/api/demo/media-import'
 import { Route as ApiDriveCallbackRouteImport } from './routes/api/drive/callback'
 import { Route as PrintIntakeJobIdRouteImport } from './routes/print.intake.$jobId'
 import { Route as PrintInvoiceJobIdRouteImport } from './routes/print.invoice.$jobId'
@@ -127,6 +128,11 @@ const ApiAuthSplatRoute = ApiAuthSplatRouteImport.update({
   path: '/api/auth/$',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiDemoMediaImportRoute = ApiDemoMediaImportRouteImport.update({
+  id: '/api/demo/media-import',
+  path: '/api/demo/media-import',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiDriveCallbackRoute = ApiDriveCallbackRouteImport.update({
   id: '/api/drive/callback',
   path: '/api/drive/callback',
@@ -163,6 +169,7 @@ export interface FileRoutesByFullPath {
   '/stock': typeof StockRoute
   '/jobs/$jobId': typeof JobsJobIdRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
+  '/api/demo/media-import': typeof ApiDemoMediaImportRoute
   '/api/drive/callback': typeof ApiDriveCallbackRoute
   '/print/intake/$jobId': typeof PrintIntakeJobIdRoute
   '/print/invoice/$jobId': typeof PrintInvoiceJobIdRoute
@@ -187,6 +194,7 @@ export interface FileRoutesByTo {
   '/stock': typeof StockRoute
   '/jobs/$jobId': typeof JobsJobIdRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
+  '/api/demo/media-import': typeof ApiDemoMediaImportRoute
   '/api/drive/callback': typeof ApiDriveCallbackRoute
   '/print/intake/$jobId': typeof PrintIntakeJobIdRoute
   '/print/invoice/$jobId': typeof PrintInvoiceJobIdRoute
@@ -212,6 +220,7 @@ export interface FileRoutesById {
   '/stock': typeof StockRoute
   '/jobs/$jobId': typeof JobsJobIdRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
+  '/api/demo/media-import': typeof ApiDemoMediaImportRoute
   '/api/drive/callback': typeof ApiDriveCallbackRoute
   '/print/intake/$jobId': typeof PrintIntakeJobIdRoute
   '/print/invoice/$jobId': typeof PrintInvoiceJobIdRoute
@@ -238,6 +247,7 @@ export interface FileRouteTypes {
     | '/stock'
     | '/jobs/$jobId'
     | '/api/auth/$'
+    | '/api/demo/media-import'
     | '/api/drive/callback'
     | '/print/intake/$jobId'
     | '/print/invoice/$jobId'
@@ -262,6 +272,7 @@ export interface FileRouteTypes {
     | '/stock'
     | '/jobs/$jobId'
     | '/api/auth/$'
+    | '/api/demo/media-import'
     | '/api/drive/callback'
     | '/print/intake/$jobId'
     | '/print/invoice/$jobId'
@@ -286,6 +297,7 @@ export interface FileRouteTypes {
     | '/stock'
     | '/jobs/$jobId'
     | '/api/auth/$'
+    | '/api/demo/media-import'
     | '/api/drive/callback'
     | '/print/intake/$jobId'
     | '/print/invoice/$jobId'
@@ -311,6 +323,7 @@ export interface RootRouteChildren {
   StockRoute: typeof StockRoute
   JobsJobIdRoute: typeof JobsJobIdRoute
   ApiAuthSplatRoute: typeof ApiAuthSplatRoute
+  ApiDemoMediaImportRoute: typeof ApiDemoMediaImportRoute
   ApiDriveCallbackRoute: typeof ApiDriveCallbackRoute
   PrintIntakeJobIdRoute: typeof PrintIntakeJobIdRoute
   PrintInvoiceJobIdRoute: typeof PrintInvoiceJobIdRoute
@@ -451,6 +464,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiAuthSplatRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/demo/media-import': {
+      id: '/api/demo/media-import'
+      path: '/api/demo/media-import'
+      fullPath: '/api/demo/media-import'
+      preLoaderRoute: typeof ApiDemoMediaImportRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/drive/callback': {
       id: '/api/drive/callback'
       path: '/api/drive/callback'
@@ -495,6 +515,7 @@ const rootRouteChildren: RootRouteChildren = {
   StockRoute: StockRoute,
   JobsJobIdRoute: JobsJobIdRoute,
   ApiAuthSplatRoute: ApiAuthSplatRoute,
+  ApiDemoMediaImportRoute: ApiDemoMediaImportRoute,
   ApiDriveCallbackRoute: ApiDriveCallbackRoute,
   PrintIntakeJobIdRoute: PrintIntakeJobIdRoute,
   PrintInvoiceJobIdRoute: PrintInvoiceJobIdRoute,
