@@ -14,6 +14,7 @@ b = json.dumps(json.load(open(fx / "garage-b.json")), ensure_ascii=False)
 side = json.dumps(json.load(open(fx / "side-a.json")), ensure_ascii=False)
 OA = "00000000-0000-4000-8000-0000000000a1"; OB = "00000000-0000-4000-8000-0000000000b1"
 MULTI = "00000000-0000-4000-8000-0000000000c1"; VIEW = "00000000-0000-4000-8000-0000000000e1"; MECH = "00000000-0000-4000-8000-0000000000d1"
+CRE = "00000000-0000-4000-8000-0000000000f1"; ACC = "00000000-0000-4000-8000-0000000000a2"; QC = "00000000-0000-4000-8000-0000000000b2"
 def as_user(sub, garage_expr):
     return (f"set role authenticated; select set_config('request.jwt.claims', '{{\"sub\":\"{sub}\",\"role\":\"authenticated\"}}', false); "
             f"select set_config('app.garage_id', coalesce(({garage_expr})::text, ''), false);")
@@ -37,11 +38,15 @@ insert into r (name, ok, detail) select 'reconcile B: every check matches (skips
 insert into r (name, ok, detail) select 'platform_admins table exists and is empty', count(*) = 0, count(*)::text from {S}.platform_admins;
 update {S}.app_users set auth_user_id = '{OA}' where email = 'owner-a@example.test';
 update {S}.app_users set auth_user_id = '{OB}' where email = 'owner-b@example.test';
-select {S}.ensure_app_user('{MULTI}', 'multi@example.test'), {S}.ensure_app_user('{VIEW}', 'viewer@example.test'), {S}.ensure_app_user('{MECH}', 'mech@example.test');
+select {S}.ensure_app_user('{MULTI}', 'multi@example.test'), {S}.ensure_app_user('{VIEW}', 'viewer@example.test'), {S}.ensure_app_user('{MECH}', 'mech@example.test'),
+       {S}.ensure_app_user('{CRE}', 'creator@example.test'), {S}.ensure_app_user('{ACC}', 'acct@example.test'), {S}.ensure_app_user('{QC}', 'qc@example.test');
 insert into {S}.memberships (garage_id, user_id, role) select {GA}, user_id, 'advisor' from {S}.app_users where email = 'multi@example.test';
 insert into {S}.memberships (garage_id, user_id, role) select {GB}, user_id, 'manager' from {S}.app_users where email = 'multi@example.test';
 insert into {S}.memberships (garage_id, user_id, role) select {GA}, user_id, 'viewer' from {S}.app_users where email = 'viewer@example.test';
 insert into {S}.memberships (garage_id, user_id, role) select {GA}, user_id, 'mechanic' from {S}.app_users where email = 'mech@example.test';
+insert into {S}.memberships (garage_id, user_id, role) select {GA}, user_id, 'creator' from {S}.app_users where email = 'creator@example.test';
+insert into {S}.memberships (garage_id, user_id, role) select {GA}, user_id, 'accountant' from {S}.app_users where email = 'acct@example.test';
+insert into {S}.memberships (garage_id, user_id, role) select {GA}, user_id, 'qc_inspector' from {S}.app_users where email = 'qc@example.test';
 update {S}.staff set user_id = (select user_id from {S}.app_users where email = 'mech@example.test') where garage_id = {GA} and display_name = 'ช่างเอ';
 insert into ids select 'ga', {GA}; insert into ids select 'gb', {GB};
 grant select on ids to authenticated;
@@ -101,6 +106,32 @@ insert into r (name, ok, detail) select 'advisor (clerk) reads stock', count(*) 
 {as_user(VIEW, "select v from ids where k='ga'")}
 insert into r (name, ok, detail) select 'viewer reads stock', count(*) > 0, count(*)::text from {S}.stock_items;
 with u as (update {S}.stock_items set qty = qty + 1 returning 1) insert into r (name, ok, detail) select 'viewer cannot update stock', count(*) = 0, count(*)::text from u;
+do $x$ begin
+  perform {S}.app_save_garage('{{"shop":{{}},"jobs":[]}}'::jsonb);
+  insert into r (name, ok, detail) values ('viewer cannot app_save_garage', false, 'save succeeded');
+exception when insufficient_privilege then
+  insert into r (name, ok, detail) values ('viewer cannot app_save_garage', true, sqlerrm);
+end $x$;
+{back()}
+{as_user(MECH, "select v from ids where k='ga'")}
+do $x$ begin
+  perform {S}.app_save_garage('{{"shop":{{}},"jobs":[]}}'::jsonb);
+  insert into r (name, ok, detail) values ('mechanic cannot app_save_garage', false, 'save succeeded');
+exception when insufficient_privilege then
+  insert into r (name, ok, detail) values ('mechanic cannot app_save_garage', true, sqlerrm);
+end $x$;
+{back()}
+{as_user(CRE, "select v from ids where k='ga'")}
+insert into r (name, ok, detail) select 'creator reads stock', count(*) > 0, count(*)::text from {S}.stock_items;
+with u as (update {S}.stock_items set qty = qty + 1 returning 1) insert into r (name, ok, detail) select 'creator cannot update stock', count(*) = 0, count(*)::text from u;
+{back()}
+{as_user(ACC, "select v from ids where k='ga'")}
+insert into r (name, ok, detail) select 'accountant reads stock', count(*) > 0, count(*)::text from {S}.stock_items;
+with u as (update {S}.stock_items set qty = qty + 1 returning 1) insert into r (name, ok, detail) select 'accountant cannot update stock', count(*) = 0, count(*)::text from u;
+{back()}
+{as_user(QC, "select v from ids where k='ga'")}
+insert into r (name, ok, detail) select 'qc_inspector reads stock', count(*) > 0, count(*)::text from {S}.stock_items;
+with u as (update {S}.stock_items set qty = qty + 1 returning 1) insert into r (name, ok, detail) select 'qc_inspector cannot update stock', count(*) = 0, count(*)::text from u;
 {back()}
 {as_user(OA, "select v from ids where k='ga'")}
 do $x$ begin
@@ -127,7 +158,7 @@ exception when unique_violation then
 end $x$;
 -- ล้างข้อมูลทดสอบทั้งหมด
 select {S}.undo_import((select v from ids where k='batch_a')), {S}.undo_import((select v from ids where k='batch_b'));
-delete from {S}.app_users where email in ('owner-a@example.test','owner-b@example.test','multi@example.test','viewer@example.test','mech@example.test');
+delete from {S}.app_users where email in ('owner-a@example.test','owner-b@example.test','multi@example.test','viewer@example.test','mech@example.test','creator@example.test','acct@example.test','qc@example.test');
 insert into r (name, ok, detail) select 'cleanup: no garages/users left', (select count(*) from {S}.garages) = 0 and (select count(*) from {S}.app_users) = 0,
   (select count(*) from {S}.garages)::text || '/' || (select count(*) from {S}.app_users)::text;
 select name, ok, detail from r order by n;

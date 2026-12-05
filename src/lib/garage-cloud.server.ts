@@ -13,6 +13,7 @@ import {
 } from "@/lib/object-storage.server";
 import {
   assertCan,
+  canWriteGarage,
   keepStoredStock,
   parseDirectory,
   redactStock,
@@ -154,9 +155,11 @@ export function applyTenant(
   return scopeOwnerToGarage(base, dir, headers);
 }
 
-/** บังคับสิทธิ์เขียนฝั่งเซิร์ฟเวอร์ (viewer/ช่าง เขียนไม่ได้) — โหมดเดิมไม่มีผล */
+/** บังคับสิทธิ์เขียนฝั่งเซิร์ฟเวอร์ (viewer/ช่าง เขียนไม่ได้; ผู้ตรวจ QC บันทึกรายการ QC ได้) — โหมดเดิมไม่มีผล */
 export function assertOwnerCanWrite(owner: ShopOwner): void {
-  if (owner.garageId && owner.tenant) assertCan(owner.tenant, owner.garageId, null, "write");
+  if (owner.garageId && owner.tenant && !canWriteGarage(owner.tenant, owner.garageId, null)) {
+    assertCan(owner.tenant, owner.garageId, null, "write");
+  }
 }
 
 export function aliasObjectPath(userId: string): string {

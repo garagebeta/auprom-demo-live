@@ -1,6 +1,7 @@
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { pendingMigrations } from "../../scripts/migration-plan.mjs";
+import { pgConnectOptions } from "../../scripts/pg-ssl.mjs";
 
 /** Which database backend is active. */
 export type DbSource = "neon" | "pglite";
@@ -88,7 +89,7 @@ function createNeonSql(): Promise<Sql> {
     types.setTypeParser(OID_INT8, Number);
     types.setTypeParser(OID_DATE, identity);
     types.setTypeParser(OID_INTERVAL, identity);
-    const pool = new Pool({ connectionString: databaseUrl, max: Number(process.env.PG_POOL_MAX) || 5 });
+    const pool = new Pool(pgConnectOptions(databaseUrl!, { max: Number(process.env.PG_POOL_MAX) || 5 }));
     pool.on("error", (err) => console.error("[db] idle client error", err.message));
     globalRef.__pgPool__ = pool;
     return toSql(async <T>(text: string, params: unknown[]) => {

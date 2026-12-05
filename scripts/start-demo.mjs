@@ -12,6 +12,7 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { dirname, join } from "node:path";
 import pg from "pg";
+import { pgConnectOptions } from "./pg-ssl.mjs";
 import {
   DEMO_DB_NAME,
   DEMO_SCHEMA,
@@ -25,7 +26,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const base = process.env.DATABASE_URL?.trim();
 
 async function withClient(url, fn) {
-  const client = new pg.Client({ connectionString: url, connectionTimeoutMillis: 20_000 });
+  const client = new pg.Client(pgConnectOptions(url, { connectionTimeoutMillis: 20_000 }));
   await client.connect();
   try {
     return await fn(client);

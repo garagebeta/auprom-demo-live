@@ -212,6 +212,11 @@ export function assertCan(dir: TenantDirectory, garageId: string, branchId: stri
   }
 }
 
+/** บันทึกข้อมูลอู่/ใบงานในโหมดหลายอู่: กลุ่ม write หรือผู้ตรวจ QC — ช่าง ผู้รับเหมา และผู้ชม (viewer) ไม่รวม */
+export function canWriteGarage(dir: TenantDirectory, garageId: string, branchId: string | null = null): boolean {
+  return can(dir, garageId, branchId, "write") || can(dir, garageId, branchId, "qc");
+}
+
 /** ownerKey ของอู่ (ใช้แทน email:<อีเมล> เมื่อผู้ใช้มีสิทธิ์รายอู่) → โฟลเดอร์ไฟล์แยกตามอู่ */
 export function tenantOwnerKey(garageId: string): string {
   if (!isGarageId(garageId)) throw new TenantError("forbidden", "รหัสอู่ไม่ถูกต้อง");

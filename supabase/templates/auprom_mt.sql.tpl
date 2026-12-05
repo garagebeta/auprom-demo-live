@@ -721,6 +721,13 @@ create table if not exists __SCHEMA__.import_batches (
   unique (batch_id)
 );
 
+-- คอลัมน์ที่เพิ่มหลังรอบแรก: CREATE TABLE IF NOT EXISTS ไม่เติมคอลัมน์ในตารางที่มีอยู่แล้ว จึงใส่ ADD COLUMN ไว้ตรงนี้ (รันซ้ำได้)
+alter table __SCHEMA__.claims add column if not exists position integer not null default 0;
+alter table __SCHEMA__.job_qc_items add column if not exists legacy_id text;
+alter table __SCHEMA__.job_installments add column if not exists legacy_id text;
+alter table __SCHEMA__.job_money_notes add column if not exists legacy_id text;
+alter table __SCHEMA__.stock_items add column if not exists position integer not null default 0;
+
 -- ───────── ตัวตนผู้เรียก และอู่ที่เลือกอยู่ (active garage) ─────────
 -- ผู้ใช้: request.jwt.claims ->> 'sub' (Supabase Auth ตั้งให้ทุกคำขอ) จับคู่กับ app_users.auth_user_id
 -- อู่ที่เลือก: app.garage_id (เซิร์ฟเวอร์ตั้งด้วย set_config(..., true) ในแต่ละ transaction)

@@ -5,6 +5,7 @@
 import { randomUUID } from "node:crypto";
 import { pathToFileURL } from "node:url";
 import pg from "pg";
+import { pgConnectOptions } from "./pg-ssl.mjs";
 import { hashPassword, verifyPassword } from "better-auth/crypto";
 
 export function ownerFromEnv(env) {
@@ -49,7 +50,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   if (!owner) {
     console.log("[bootstrap] DEMO_OWNER_EMAIL ไม่ได้ตั้ง — ข้าม");
   } else {
-    const client = new pg.Client({ connectionString: process.env.DATABASE_URL, connectionTimeoutMillis: 20_000 });
+    const client = new pg.Client(pgConnectOptions(process.env.DATABASE_URL, { connectionTimeoutMillis: 20_000 }));
     await client.connect();
     try {
       console.log(`[bootstrap] บัญชีเจ้าของ: ${await bootstrapOwner(client, owner)}`);

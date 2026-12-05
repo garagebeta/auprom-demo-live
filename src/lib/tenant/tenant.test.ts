@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   assertCan,
+  canWriteGarage,
   assertCanAddStaff,
   assertCanStock,
   assertPlatformAdmin,
@@ -349,4 +350,13 @@ test("storage folder: multi-garage keys map to garages/<id> (where the media cop
   assert.equal(storageFolderFor(tenantOwnerKey(GA), legacy), `garages/${GA}`);
   assert.equal(storageFolderFor("email:x@y.z", legacy), "shops/email:x@y.z");
   assert.equal(storageFolderFor("garage:not-a-uuid", legacy), "shops/garage:not-a-uuid");
+});
+
+test("canWriteGarage: เจ้าของ/เสมียน/QC บันทึกได้ ; ช่าง ผู้รับเหมา ผู้ชมบันทึกไม่ได้", () => {
+  const roles = ["owner", "manager", "creator", "accountant", "advisor", "qc_inspector"] as const;
+  for (const role of roles) assert.equal(canWriteGarage(dirOf(role), GA), true, role);
+  for (const role of ["mechanic", "contractor", "viewer"] as const) {
+    assert.equal(canWriteGarage(dirOf(role), GA), false, role);
+    assert.throws(() => assertCan(dirOf(role), GA, null, "write"));
+  }
 });

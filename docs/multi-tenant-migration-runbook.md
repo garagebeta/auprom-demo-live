@@ -117,3 +117,16 @@
 4. Render: เว็บใหม่แผนฟรี env `MT_SCHEMA=auprom_mt_demo`, `DEMO_APP_SCHEMA=auprom_mt_demo_app`, `DEMO_LOCKED=1`, `DEMO_ALLOWED_EMAILS`, `DEMO_OWNER_EMAIL`, `DEMO_OWNER_PASSWORD`, `DATABASE_URL` (pooler, role `auprom_demo_app`), `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL`
 5. ถอด: ลบเว็บ Render → `supabase/demo/auprom_mt_demo_teardown.sql` → `supabase/rollbacks/20261205090000_auprom_mt_demo.sql`
 
+## การต่อฐานข้อมูลด้วย TLS (verify-full)
+
+เว็บสาธิตและโหมด DB ต่อฐานข้อมูลด้วย `sslmode=verify-full` เสมอเมื่อโฮสต์ไม่ใช่เครื่องตัวเอง (แม้ URL จะมี `sslmode=no-verify` แอปจะทับเป็น verify-full)
+
+ใบ CA ที่ใช้ร่วมกับใบที่ระบบเชื่อถืออยู่แล้ว:
+
+- ไฟล์ใน repo: `certs/prod-ca-2021.crt` (ใบสาธารณะ ไม่ใช่ความลับ)
+- ดาวน์โหลดต้นทางผ่าน HTTPS: `https://supabase-downloads.s3-ap-southeast-1.amazonaws.com/prod/ssl/prod-ca-2021.crt`
+- ลายนิ้วมือ SHA-256: `80:70:25:AD:50:D4:ED:21:9D:2C:9C:7D:29:9C:00:4F:82:4E:B0:0C:F7:F6:5A:FE:F6:07:D0:7B:72:E6:CA:FA`
+- ถ้าต้องใช้ใบอื่นเพิ่ม ตั้ง `PGSSLROOTCERT` ชี้ไฟล์ (เช่น ในโฟลเดอร์ซีเคร็ตรอบเครื่อง)
+
+ไม่เปิดบังคับ SSL ทั้งโปรเจกต์ในหน้าตั้งค่าโฮสต์ (ไม่ให้กระทบบริการอื่น) — ฝั่งลูกค้าของเว็บนี้ตรวจใบเอง
+
