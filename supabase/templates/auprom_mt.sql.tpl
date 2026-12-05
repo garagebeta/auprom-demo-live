@@ -1133,10 +1133,13 @@ declare
   role_list record;
   dk text; dv jsonb; dno text;
   skipped integer := 0;
+  jobs_only boolean := coalesce(p_side ->> 'jobsOnly', '') = 'true';
 begin
   if coalesce(current_setting('__SCHEMA__.importing', true), '') <> 'on' then
-    raise exception '_import_into: ต้องเรียกผ่าน import_garage_json หรือ app_save_garage เท่านั้น';
+    raise exception '_import_into: ต้องเรียกผ่าน import_garage_json, app_save_garage หรือ app_save_job เท่านั้น';
   end if;
+  -- jobsOnly (app_save_job): ข้ามตั้งค่า / พนักงาน / ลูกค้า / บัญชีดำ / สต็อก — เขียนเฉพาะใบงานที่ส่งมา
+  if not jobs_only then
   -- ตั้งค่า / แจ้งเตือน / รายการอ้างอิง
   insert into __SCHEMA__.garage_settings (garage_id, doc_settings, repair_qc, pre_qc)
   values (g, case when jsonb_typeof(shop -> 'docs') = 'object' then (shop -> 'docs') - 'branch' else '{}'::jsonb end,
@@ -1187,6 +1190,7 @@ begin
     if iid is not null and __SCHEMA__._t(c, 'id') <> '' then item_map := item_map || jsonb_build_object(__SCHEMA__._t(c, 'id'), iid); end if;
     iid := null;
   end loop;
+  end if; -- not jobs_only
 
   -- ใบงาน
   for j in select e from jsonb_array_elements(__SCHEMA__._a(p_doc -> 'jobs')) e where jsonb_typeof(e) = 'object' loop
@@ -2081,6 +2085,90 @@ begin
   return __SCHEMA__._iso(stamp);
 end $$;
 
+-- บันทึกใบงานทีละใบ (ทุกบทบาทยกเว้น viewer) — ไม่แตะใบงานอื่น ตั้งค่าอู่ ลูกค้า หรือสต็อก
+-- ใบงานเดิม: ต้อง "เห็น" ใบนั้นอยู่ (ช่าง/ผู้รับเหมา = ใบที่มอบหมายให้ตัวเอง) ; ใบใหม่: เฉพาะบทบาทที่บันทึกทั้งอู่ได้ (สาขาหลัก)
+-- คืน savedAt ใหม่ของอู่
+create or replace function __SCHEMA__.app_save_job(p_job jsonb) returns text
+language plpgsql security definer set search_path = pg_catalog, __SCHEMA__ as $$
+#variable_conflict use_column
+declare
+  g uuid := __SCHEMA__.active_garage_id();
+  me uuid := __SCHEMA__.current_user_id();
+  lid text;
+  jid uuid; b uuid; nid uuid;
+  crew boolean;
+  stamp timestamptz;
+begin
+  if g is null then raise exception 'ยังไม่ได้เลือกอู่' using errcode = '42501'; end if;
+  if jsonb_typeof(p_job) is distinct from 'object' then raise exception 'ข้อมูลใบงานไม่ถูกต้อง'; end if;
+  lid := btrim(coalesce(p_job ->> 'id', ''));
+  if lid = '' then raise exception 'ใบงานต้องมี id'; end if;
+  perform 1 from __SCHEMA__.garages where garage_id = g and status = 'active' for update;
+  if not found then raise exception 'ไม่มีสิทธิ์บันทึกข้อมูลอู่นี้' using errcode = '42501'; end if;
+
+  select job_id, branch_id into jid, b from __SCHEMA__.jobs where garage_id = g and legacy_id = lid for update;
+  if jid is null then
+    select branch_id into b from __SCHEMA__.branches where garage_id = g and is_main;
+    if b is null or not __SCHEMA__.has_access(g, b, '{owner,manager,creator,accountant,advisor,qc_inspector}'::text[]) then
+      raise exception 'ไม่มีสิทธิ์สร้างใบงานใหม่' using errcode = '42501';
+    end if;
+    crew := false;
+  else
+    if not __SCHEMA__.has_job_read(g, b, jid)
+       or not __SCHEMA__.has_access(g, b, '{owner,manager,creator,accountant,advisor,qc_inspector,mechanic,contractor}'::text[]) then
+      raise exception 'ไม่มีสิทธิ์บันทึกใบงานนี้' using errcode = '42501';
+    end if;
+    crew := not __SCHEMA__.has_access(g, b, '{owner,manager,creator,accountant,advisor,qc_inspector}'::text[]);
+  end if;
+
+  perform set_config('__SCHEMA__.importing', 'on', true);
+  create temp table if not exists _job_pay on commit drop as select * from __SCHEMA__.payments with no data;
+  create temp table if not exists _job_claims (claim_id uuid, legacy_id text) on commit drop;
+  create temp table if not exists _job_links (kind text, pk uuid) on commit drop;
+  create temp table if not exists _job_crew (staff_id uuid, duty text) on commit drop;
+  truncate _job_pay, _job_claims, _job_links, _job_crew;
+  if jid is not null then
+    insert into _job_pay select * from __SCHEMA__.payments where garage_id = g and job_id = jid;
+    insert into _job_claims select claim_id, legacy_id from __SCHEMA__.claims where garage_id = g and job_id = jid;
+    insert into _job_links select 'history', entry_id from __SCHEMA__.job_history where garage_id = g and job_id = jid;
+    insert into _job_links select 'move', move_id from __SCHEMA__.stock_moves where garage_id = g and job_id = jid;
+    -- ช่าง/ผู้รับเหมา: คงการมอบหมายของตัวเองไว้ (บันทึกแล้วยังเห็นใบงานนี้)
+    if crew then
+      insert into _job_crew select a.staff_id, a.duty from __SCHEMA__.job_assignments a
+        join __SCHEMA__.staff s on s.garage_id = a.garage_id and s.staff_id = a.staff_id
+        where a.garage_id = g and a.job_id = jid and s.user_id = me;
+    end if;
+    delete from __SCHEMA__.payments where garage_id = g and job_id = jid;
+    delete from __SCHEMA__.jobs where garage_id = g and job_id = jid;   -- ลูกทั้งหมด on delete cascade ; ประวัติ/สต็อก set null
+  end if;
+
+  perform __SCHEMA__._import_into(g, b, jsonb_build_object('jobs', jsonb_build_array(p_job)), '{"jobsOnly": true}'::jsonb, false);
+
+  select job_id into nid from __SCHEMA__.jobs where garage_id = g and legacy_id = lid;
+  if nid is null then raise exception 'บันทึกใบงานไม่สำเร็จ'; end if;
+  if jid is not null and nid <> jid then
+    update __SCHEMA__.jobs set job_id = jid where garage_id = g and job_id = nid;   -- ลูกตามด้วย on update cascade
+    nid := jid;
+  end if;
+  if jid is not null then
+    insert into __SCHEMA__.job_assignments (garage_id, branch_id, job_id, staff_id, duty)
+      select g, b, nid, c.staff_id, c.duty from _job_crew c on conflict do nothing;
+    update __SCHEMA__.job_history h set job_id = nid from _job_links l
+      where l.kind = 'history' and h.garage_id = g and h.entry_id = l.pk;
+    update __SCHEMA__.stock_moves s set job_id = nid from _job_links l
+      where l.kind = 'move' and s.garage_id = g and s.move_id = l.pk;
+    -- เงินที่รับแล้วผูกกลับใบงานเดิม ; เคลมจับคู่ด้วย legacy id (เคลมที่ถูกลบ → ไม่ผูกเคลม)
+    update _job_pay p set claim_id = (select c.claim_id from __SCHEMA__.claims c join _job_claims o on o.legacy_id = c.legacy_id
+                                       where o.claim_id = p.claim_id and c.garage_id = g and c.job_id = nid limit 1)
+      where p.claim_id is not null;
+    insert into __SCHEMA__.payments select * from _job_pay;
+  end if;
+
+  update __SCHEMA__.garages set updated_at = clock_timestamp() where garage_id = g returning updated_at into stamp;
+  perform set_config('__SCHEMA__.importing', '', true);
+  return __SCHEMA__._iso(stamp);
+end $$;
+
 -- เจ้าของอู่เพิ่ม/แก้สิทธิ์พนักงานด้วยอีเมล (อู่ที่เลือกอยู่) — ตั้งเจ้าของเพิ่มไม่ได้ (ผู้ดูแลแพลตฟอร์มทำ)
 create or replace function __SCHEMA__.app_set_member(p_email text, p_role text, p_branch uuid default null, p_active boolean default true)
 returns uuid language plpgsql security definer set search_path = pg_catalog, __SCHEMA__ as $$
@@ -2129,7 +2217,7 @@ grant execute on function __SCHEMA__.current_user_id(), __SCHEMA__.active_garage
   __SCHEMA__.create_garage(text, text, text, text, text), __SCHEMA__.platform_list_garages(),
   __SCHEMA__.platform_set_garage_status(uuid, text), __SCHEMA__._iso(timestamptz), __SCHEMA__.app_export_garage(uuid),
   __SCHEMA__._export_job(__SCHEMA__.jobs), __SCHEMA__._export_claim(__SCHEMA__.claims), __SCHEMA__.app_save_garage(jsonb, text),
-  __SCHEMA__.app_set_member(text, text, uuid, boolean) to authenticated, service_role;
+  __SCHEMA__.app_save_job(jsonb), __SCHEMA__.app_set_member(text, text, uuid, boolean) to authenticated, service_role;
 grant execute on function __SCHEMA__.ensure_app_user(uuid, text, text), __SCHEMA__.import_garage_json(jsonb, text, text, jsonb),
   __SCHEMA__.undo_import(uuid), __SCHEMA__.reconcile_garage_json(jsonb, uuid, jsonb, boolean),
   __SCHEMA__.grant_platform_admin(text, text), __SCHEMA__.revoke_platform_admin(text) to service_role;

@@ -14,6 +14,7 @@ import {
 import {
   assertCan,
   canWriteGarage,
+  canSaveJob,
   keepStoredStock,
   parseDirectory,
   redactStock,
@@ -23,7 +24,8 @@ import {
   type TenantDirectory,
 } from "@/lib/tenant/tenant";
 import type { BlacklistEntry, Customer, Job, ShopInfo } from "@/lib/types";
-import { loadMtDirectory, mtEnabled, mtExport, mtSave, MtConflictError } from "@/lib/mt/mt-db.server";
+import { loadMtDirectory, mtEnabled, mtExport, mtSave, mtSaveJob, MtConflictError } from "@/lib/mt/mt-db.server";
+import { planJobOnlySave } from "@/lib/mt/job-save-plan";
 import { emptyShop } from "@/lib/types";
 
 export type GarageBlob = {
@@ -162,6 +164,13 @@ export function assertOwnerCanWrite(owner: ShopOwner): void {
   }
 }
 
+/** บันทึกใบงานทีละใบ / อัปรูป: ทุกบทบาทยกเว้น viewer — โหมดเดิมไม่มีผล */
+export function assertOwnerCanSaveJob(owner: ShopOwner): void {
+  if (owner.garageId && owner.tenant && !canSaveJob(owner.tenant, owner.garageId, null)) {
+    assertCan(owner.tenant, owner.garageId, null, "job_save");
+  }
+}
+
 export function aliasObjectPath(userId: string): string {
   return `aliases/${pathSafe(`user:${userId}`)}.txt`;
 }
@@ -184,7 +193,7 @@ function mediaId(value: string): string {
 }
 
 export async function writeMedia(owner: ShopOwner, dataUrl: string): Promise<string> {
-  assertOwnerCanWrite(owner);
+  assertOwnerCanSaveJob(owner);
   if (!dataUrl.startsWith("data:image/") || dataUrl.length < 80 || dataUrl.length > 1_600_000) {
     throw new Error("รูปไม่พร้อมอัปขึ้นที่เก็บกลาง");
   }
@@ -583,7 +592,8 @@ async function writeBlob(
   known?: GarageBlob | null,
   expectedEtag?: string | null,
 ): Promise<GarageBlob> {
-  assertOwnerCanWrite(owner);
+  if (mtEnabled()) assertOwnerCanSaveJob(owner);
+  else assertOwnerCanWrite(owner);
   await ensureGarageBucket();
   try {
     const { stampSystemVersion } = await import("@/lib/dev.server");
@@ -621,10 +631,31 @@ async function writeBlob(
   };
   if (mtEnabled()) {
     if (!owner.garageId) throw new Error("กรุณาเลือกอู่ก่อน");
+    const who = { userId: owner.userId, email: owner.email };
+    // แก้เฉพาะใบงาน → บันทึกทีละใบ (ไม่ลบ/ไม่ทับใบที่ผู้ใช้มองไม่เห็น ; ช่าง/ผู้รับเหมาเฉพาะใบที่มอบหมาย)
+    const plan = existing
+      ? planJobOnlySave(existing, next, emptyShop(keepStoredStock(existing.shop, existing.shop, stockAccessOf(owner))), next.shop)
+      : null;
+    if (plan) {
+      next.savedAt = existing?.savedAt || next.savedAt;
+      for (const job of plan) next.savedAt = await mtSaveJob(who, owner.garageId, job);
+      forgetBlob(owner.ownerKey);
+      if (plan.length && backup === "auto") await maybeDailySnapshot(owner, next);
+      return next;
+    }
+    // อย่างอื่น (ตั้งค่าอู่ ลูกค้า ลบใบงาน ฯลฯ) = บันทึกทั้งอู่ เฉพาะบทบาทที่บันทึกทั้งอู่ได้
+    if (process.env.MT_SAVE_DEBUG === "1" && existing) {
+      const { stableJson } = await import("@/lib/mt/job-save-plan");
+      const a = emptyShop(keepStoredStock(existing.shop, existing.shop, stockAccessOf(owner))) as unknown as Record<string, unknown>;
+      const b = next.shop as unknown as Record<string, unknown>;
+      const keys = [...new Set([...Object.keys(a), ...Object.keys(b)])].filter((k) => stableJson(a[k]) !== stableJson(b[k]));
+      console.warn("[mt-save] whole-garage save:", { shopKeys: keys, customers: stableJson(existing.customers) !== stableJson(next.customers), blacklist: stableJson(existing.blacklist ?? []) !== stableJson(next.blacklist ?? []), jobs: [existing.jobs.length, next.jobs.length] });
+    }
+    assertOwnerCanWrite(owner);
     // ตรวจชนกันด้วยเวลาบันทึกของอู่ในฐานข้อมูล (แทน etag ของไฟล์)
     const expected = expectedEtag !== undefined ? (known?.savedAt ?? null) : null;
     try {
-      next.savedAt = await mtSave({ userId: owner.userId, email: owner.email }, owner.garageId, next, expected);
+      next.savedAt = await mtSave(who, owner.garageId, next, expected);
     } catch (err) {
       if (err instanceof MtConflictError) throw new Error("CONFLICT");
       throw err;

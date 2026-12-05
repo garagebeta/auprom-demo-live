@@ -30,7 +30,8 @@ export type Action =
   | "admin"
   | "owner"
   | "stock"
-  | "stock_read";
+  | "stock_read"
+  | "job_save";
 
 /** กลุ่มบทบาทต่อการกระทำ — ต้องตรงกับ r_* ใน migration */
 export const ROLE_GROUPS: Record<Action, readonly Role[]> = {
@@ -45,6 +46,8 @@ export const ROLE_GROUPS: Record<Action, readonly Role[]> = {
   // อ่านอย่างเดียว: viewer, creator, บัญชี, ผู้ตรวจ QC ; ช่าง-ผู้รับเหมาห้ามแตะทั้งอ่านและเขียน — ต้องตรง r_stock_w / r_stock_r ใน migration
   stock: ["owner", "manager", "advisor"],
   stock_read: ["owner", "manager", "advisor", "viewer", "creator", "accountant", "qc_inspector"],
+  // บันทึกทีละใบงาน (app_save_job): ทุกบทบาทยกเว้น viewer — ช่าง/ผู้รับเหมาเฉพาะใบที่มอบหมาย (DB ตรวจด้วย has_job_read)
+  job_save: ["owner", "manager", "creator", "accountant", "advisor", "qc_inspector", "mechanic", "contractor"],
 };
 
 export const CREW_ROLES: readonly Role[] = ["mechanic", "contractor"];
@@ -215,6 +218,11 @@ export function assertCan(dir: TenantDirectory, garageId: string, branchId: stri
 /** บันทึกข้อมูลอู่/ใบงานในโหมดหลายอู่: กลุ่ม write หรือผู้ตรวจ QC — ช่าง ผู้รับเหมา และผู้ชม (viewer) ไม่รวม */
 export function canWriteGarage(dir: TenantDirectory, garageId: string, branchId: string | null = null): boolean {
   return can(dir, garageId, branchId, "write") || can(dir, garageId, branchId, "qc");
+}
+
+/** บันทึกใบงานทีละใบ / อัปโหลดรูปของใบงาน: ทุกบทบาทยกเว้น viewer (ช่าง/ผู้รับเหมาถูกจำกัดใบที่เห็นใน DB) */
+export function canSaveJob(dir: TenantDirectory, garageId: string, branchId: string | null = null): boolean {
+  return can(dir, garageId, branchId, "job_save");
 }
 
 /** ownerKey ของอู่ (ใช้แทน email:<อีเมล> เมื่อผู้ใช้มีสิทธิ์รายอู่) → โฟลเดอร์ไฟล์แยกตามอู่ */

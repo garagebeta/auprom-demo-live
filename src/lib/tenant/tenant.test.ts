@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   assertCan,
   canWriteGarage,
+  canSaveJob,
   assertCanAddStaff,
   assertCanStock,
   assertPlatformAdmin,
@@ -359,4 +360,17 @@ test("canWriteGarage: เจ้าของ/เสมียน/QC บันท�
     assert.equal(canWriteGarage(dirOf(role), GA), false, role);
     assert.throws(() => assertCan(dirOf(role), GA, null, "write"));
   }
+});
+
+test("canSaveJob: ทุกบทบาทรวมช่าง/ผู้รับเหมาบันทึกใบงานได้ ; viewer ไม่ได้ ; ช่าง/ผู้รับเหมายังไม่เห็นสต็อก", () => {
+  for (const role of ["owner", "manager", "creator", "accountant", "advisor", "qc_inspector", "mechanic", "contractor"] as const) {
+    assert.equal(canSaveJob(dirOf(role), GA), true, role);
+  }
+  assert.equal(canSaveJob(dirOf("viewer"), GA), false);
+  assert.throws(() => assertCan(dirOf("viewer"), GA, null, "job_save"));
+  for (const role of ["mechanic", "contractor"] as const) {
+    assert.deepEqual(stockAccess(dirOf(role), GA), { read: false, write: false }, role);
+    assert.equal(canWriteGarage(dirOf(role), GA), false, role);
+  }
+  assert.deepEqual(stockAccess(dirOf("viewer"), GA), { read: true, write: false });
 });

@@ -113,6 +113,14 @@ export async function mtSave(who: MtIdentity, garageId: string, doc: unknown, ex
   });
 }
 
+/** บันทึกใบงานใบเดียว (ไม่แตะใบอื่น) — สิทธิ์ตรวจใน app_save_job */
+export async function mtSaveJob(who: MtIdentity, garageId: string, job: unknown): Promise<string> {
+  return asUser(who, garageId, async (query, s) => {
+    const rows = await query<{ saved_at: string }>(`select ${s}.app_save_job($1::jsonb) as saved_at`, [JSON.stringify(job)]);
+    return rows[0]?.saved_at ?? new Date().toISOString();
+  });
+}
+
 export async function mtCreateGarage(who: MtIdentity, input: { slug: string; name: string; ownerEmail: string | null }): Promise<GarageRef> {
   return asUser(who, null, async (query, s) => {
     const rows = await query<{ id: string }>(`select ${s}.create_garage($1, $2, 'HQ', 'สำนักงานใหญ่', $3)::text as id`, [

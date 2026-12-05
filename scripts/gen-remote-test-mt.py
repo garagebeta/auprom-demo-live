@@ -50,7 +50,10 @@ insert into {S}.memberships (garage_id, user_id, role) select {GA}, user_id, 'qc
 update {S}.staff set user_id = (select user_id from {S}.app_users where email = 'mech@example.test') where garage_id = {GA} and display_name = 'ช่างเอ';
 insert into ids select 'ga', {GA}; insert into ids select 'gb', {GB};
 grant select on ids to authenticated;
+create temp table jx (id text primary key, j jsonb);
+grant all on jx to authenticated;
 {as_user(OA, "select v from ids where k='ga'")}
+insert into jx select e ->> 'id', e from jsonb_array_elements({S}.app_export_garage() -> 'jobs') e;
 insert into r (name, ok, detail) select 'owner A sees A jobs (3)', count(*) = 3, count(*)::text from {S}.jobs;
 insert into r (name, ok, detail) select 'owner A sees 0 rows of B', count(*) = 0, count(*)::text from {S}.customers where garage_id = (select v from ids where k='gb');
 {back()}
@@ -119,6 +122,34 @@ do $x$ begin
   insert into r (name, ok, detail) values ('mechanic cannot app_save_garage', false, 'save succeeded');
 exception when insufficient_privilege then
   insert into r (name, ok, detail) values ('mechanic cannot app_save_garage', true, sqlerrm);
+end $x$;
+create temp table mine on commit preserve rows as select e ->> 'id' as id, e as j from jsonb_array_elements({S}.app_export_garage() -> 'jobs') e;
+insert into r (name, ok, detail) select 'mechanic sees only assigned jobs (1..2 of 3)', count(*) between 1 and 2, count(*)::text from mine;
+select {S}.app_save_job((select j from mine order by id limit 1) || '{{"notes":"mech remote save"}}'::jsonb);
+insert into r (name, ok, detail) select 'mechanic app_save_job on assigned job', count(*) = 1, count(*)::text from {S}.jobs where notes = 'mech remote save';
+insert into r (name, ok, detail) select 'mechanic still sees the job after save', count(*) = 1, count(*)::text from {S}.jobs where legacy_id = (select id from mine order by id limit 1);
+insert into r (name, ok, detail) select 'mechanic still reads 0 stock after job save', count(*) = 0, count(*)::text from {S}.stock_items;
+do $x$ begin
+  perform {S}.app_save_job((select j from jx where id not in (select id from mine) order by id limit 1) || '{{"notes":"mech sneaky"}}'::jsonb);
+  insert into r (name, ok, detail) values ('mechanic cannot app_save_job on unassigned job', false, 'save succeeded');
+exception when insufficient_privilege then
+  insert into r (name, ok, detail) values ('mechanic cannot app_save_job on unassigned job', true, sqlerrm);
+end $x$;
+do $x$ begin
+  perform {S}.app_save_job('{{"id":"mech-new","jobNumber":"MECH-1"}}'::jsonb);
+  insert into r (name, ok, detail) values ('mechanic cannot create a job', false, 'save succeeded');
+exception when insufficient_privilege then
+  insert into r (name, ok, detail) values ('mechanic cannot create a job', true, sqlerrm);
+end $x$;
+{back()}
+insert into r (name, ok, detail) select 'all 3 A jobs still exist after mechanic save', count(*) = 3, count(*)::text from {S}.jobs where garage_id = (select v from ids where k='ga');
+insert into r (name, ok, detail) select 'unassigned job untouched', count(*) = 0, count(*)::text from {S}.jobs where notes = 'mech sneaky';
+{as_user(VIEW, "select v from ids where k='ga'")}
+do $x$ begin
+  perform {S}.app_save_job((select j from jx order by id limit 1));
+  insert into r (name, ok, detail) values ('viewer cannot app_save_job', false, 'save succeeded');
+exception when insufficient_privilege then
+  insert into r (name, ok, detail) values ('viewer cannot app_save_job', true, sqlerrm);
 end $x$;
 {back()}
 {as_user(CRE, "select v from ids where k='ga'")}

@@ -521,6 +521,51 @@ expect_fail "viewer บันทึกไม่ได้" "$(as_sql $SVIEW $SG "
 expect_fail "ไม่ได้เลือกอู่ → บันทึกไม่ได้" "$(as_sql $SOWN - "select $S.app_save_garage('{\"shop\":{},\"jobs\":[]}')")" "ยังไม่ได้เลือกอู่"
 expect_fail "เจ้าของอู่ A บันทึกลงอู่ที่ไม่ใช่สมาชิกไม่ได้" "$(as_sql $OA $SG "select $S.app_save_garage('{\"shop\":{},\"jobs\":[]}')")" "ไม่มีสิทธิ์บันทึก"
 expect_fail "ผู้ใช้ทั่วไปเรียก _import_into ตรง ๆ ไม่ได้" "$(as_sql $SOWN $SG "select $S._import_into('$SG', '$SG', '{}', '{}', true)")" "permission denied"
+# ── 10b) app_save_job: บันทึกทีละใบงาน (ทุกบทบาทยกเว้น viewer ; ช่าง/ผู้รับเหมาเฉพาะใบที่เห็น ; ไม่ลบใบอื่น ; ไม่แตะสต็อก) ──
+echo "== 10b) บันทึกทีละใบงาน (app_save_job)"
+jpick() { node -e 'const fs=require("fs"); const d=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); const pick=process.argv[2]; let j; if (pick.startsWith("id=")) j=d.jobs.find(x=>x.id===pick.slice(3)); else j=d.jobs[Number(pick)]; if (process.argv[4]) j={...j, ...JSON.parse(process.argv[4])}; fs.writeFileSync(process.argv[3], JSON.stringify(j)); console.log(j.id);' "$@"; }
+q -tA -c "$(as_sql "$SMECH" "$SG" "select $S.app_export_garage()")" | tail -1 > "$tmp/mech.json"
+q -tA -c "$(as_sql "$SOWN" "$SG" "select $S.app_export_garage()")" | tail -1 > "$tmp/own.json"
+MJ="$(jpick "$tmp/mech.json" 0 "$tmp/mj.json" '{"notes":"ช่างบันทึกเอง","status":"repairing"}')"
+OTHER="$(node -e 'const fs=require("fs"); const m=new Set(JSON.parse(fs.readFileSync(process.argv[1],"utf8")).jobs.map(j=>j.id)); const o=JSON.parse(fs.readFileSync(process.argv[2],"utf8")).jobs.find(j=>!m.has(j.id)); console.log(o.id)' "$tmp/mech.json" "$tmp/own.json")"
+JCOUNT0="$(val "select count(*) from $S.jobs where garage_id='$SG'")"
+MJID0="$(val "select job_id from $S.jobs where garage_id='$SG' and legacy_id='$MJ'")"
+OTHERS0="$(val "select md5(string_agg($S._export_job(j)::text, ',' order by legacy_id)) from $S.jobs j where garage_id='$SG' and legacy_id<>'$MJ'")"
+q -c "insert into $S.payments (garage_id, branch_id, job_id, amount) select garage_id, branch_id, job_id, 77 from $S.jobs where garage_id='$SG' and legacy_id='$MJ'" >/dev/null
+out="$(asf "$SMECH" "$SG" "select $S.app_save_job(:'d'::jsonb)" "$tmp/mj.json" | tail -1)"
+[[ "$out" =~ ^20[0-9]{2}-.*Z$ ]] && ok "ช่างบันทึกใบงานที่ได้รับมอบหมายได้ (คืน savedAt)" || bad "mechanic app_save_job" "$out"
+expect_eq "ค่าที่ช่างแก้อยู่ในตารางจริง" "select notes||'/'||status from $S.jobs where garage_id='$SG' and legacy_id='$MJ'" "ช่างบันทึกเอง/repairing"
+expect_eq "job_id เดิมของใบที่ช่างบันทึกคงที่" "select job_id from $S.jobs where garage_id='$SG' and legacy_id='$MJ'" "$MJID0"
+expect_eq "จำนวนใบงานทั้งอู่ไม่เปลี่ยน (ไม่ลบใบที่ช่างมองไม่เห็น)" "select count(*) from $S.jobs where garage_id='$SG'" "$JCOUNT0"
+expect_eq "ใบงานอื่นทุกใบไม่เปลี่ยนแม้แต่ไบต์เดียว" "select md5(string_agg($S._export_job(j)::text, ',' order by legacy_id)) from $S.jobs j where garage_id='$SG' and legacy_id<>'$MJ'" "$OTHERS0"
+expect_eq "การรับเงินของใบนั้นยังอยู่และผูกใบเดิม" "select count(*) from $S.payments where garage_id='$SG' and amount=77 and job_id='$MJID0'" "1"
+q -c "delete from $S.payments where garage_id='$SG' and amount=77" >/dev/null
+expect_eq "ช่างยังเห็นใบงานนี้หลังบันทึก (การมอบหมายคงอยู่)" "$(as_sql $SMECH $SG "select count(*) from $S.jobs where legacy_id='$MJ'")" "1"
+expect_eq "สต็อกไม่ถูกแตะจากการบันทึกของช่าง" "select count(*)||'/'||(select count(*) from $S.stock_moves where garage_id='$SG') from $S.stock_items where garage_id='$SG'" "$GSTOCK0"
+expect_eq "ช่างยังอ่านสต็อกไม่ได้ (0/0)" "$(as_sql $SMECH $SG "select (select count(*) from $S.stock_items)||'/'||(select count(*) from $S.stock_moves)")" "0/0"
+expect_fail "ช่างเขียนสต็อกไม่ได้" "$(as_sql $SMECH $SG "insert into $S.stock_items (garage_id, branch_id, name) values ('$SG', '$(val "select branch_id from $S.branches where garage_id='$SG' and is_main")', 'x')")" "row-level security"
+jpick "$tmp/own.json" "id=$OTHER" "$tmp/oj.json" '{"notes":"ช่างแอบแก้"}' >/dev/null
+expect_fail "ช่างบันทึกใบงานที่ไม่ได้รับมอบหมายไม่ได้" "$(asf "$SMECH" "$SG" "select $S.app_save_job(:'d'::jsonb)" "$tmp/oj.json")" "ไม่มีสิทธิ์บันทึกใบงานนี้"
+expect_eq "…และใบนั้นไม่ถูกแก้" "select count(*) from $S.jobs where garage_id='$SG' and notes='ช่างแอบแก้'" "0"
+jpick "$tmp/mech.json" 0 "$tmp/mnew.json" '{"id":"mech-new-job","jobNumber":"MECH-0001"}' >/dev/null
+expect_fail "ช่างสร้างใบงานใหม่ไม่ได้" "$(asf "$SMECH" "$SG" "select $S.app_save_job(:'d'::jsonb)" "$tmp/mnew.json")" "ไม่มีสิทธิ์สร้างใบงานใหม่"
+expect_fail "viewer บันทึกใบงานไม่ได้" "$(asf "$SVIEW" "$SG" "select $S.app_save_job(:'d'::jsonb)" "$tmp/mj.json")" "ไม่มีสิทธิ์บันทึกใบงานนี้"
+expect_fail "เจ้าของอู่อื่นบันทึกใบงานอู่นี้ไม่ได้" "$(asf "$OA" "$SG" "select $S.app_save_job(:'d'::jsonb)" "$tmp/mj.json")" "ไม่มีสิทธิ์"
+expect_fail "ใบงานไม่มี id → ปฏิเสธ" "$(as_sql $SOWN $SG "select $S.app_save_job('{\"notes\":\"x\"}')")" "ต้องมี id"
+q -tA -c "$(as_sql "$SOWN" "$SG" "select $S.app_export_garage()")" | tail -1 > "$tmp/own2.json"
+jpick "$tmp/own2.json" "id=$OTHER" "$tmp/oj2.json" >/dev/null
+OJ0="$(val "select md5($S._export_job(j)::text) from $S.jobs j where garage_id='$SG' and legacy_id='$OTHER'")"
+out="$(asf "$SOWN" "$SG" "select $S.app_save_job(:'d'::jsonb)" "$tmp/oj2.json" | tail -1)"
+[[ "$out" =~ Z$ ]] && ok "เจ้าของบันทึกทีละใบได้" || bad "owner app_save_job" "$out"
+expect_eq "บันทึกใบเดิมไปกลับ: export ใบนั้นเหมือนเดิมทุกไบต์" "select md5($S._export_job(j)::text) from $S.jobs j where garage_id='$SG' and legacy_id='$OTHER'" "$OJ0"
+jpick "$tmp/own2.json" "id=$OTHER" "$tmp/onew.json" '{"id":"owner-new-job","jobNumber":"APP-0002","claims":[],"damages":[],"docs":[]}' >/dev/null
+asf "$SOWN" "$SG" "select $S.app_save_job(:'d'::jsonb)" "$tmp/onew.json" >/dev/null
+expect_eq "เจ้าของสร้างใบงานใหม่ทีละใบได้ (เพิ่ม 1 ใบ)" "select count(*) from $S.jobs where garage_id='$SG'" "$((JCOUNT0 + 1))"
+jpick "$tmp/own2.json" "id=$OTHER" "$tmp/aj.json" '{"notes":"บัญชีแก้ใบเดียว"}' >/dev/null
+out="$(asf "$SACC" "$SG" "select $S.app_save_job(:'d'::jsonb)" "$tmp/aj.json" | tail -1)"
+[[ "$out" =~ Z$ ]] && ok "บัญชีบันทึกทีละใบได้" || bad "accountant app_save_job" "$out"
+expect_eq "บัญชีแก้ใบเดียว อยู่ในตาราง" "select count(*) from $S.jobs where garage_id='$SG' and notes='บัญชีแก้ใบเดียว'" "1"
+expect_eq "authenticated เรียก app_save_job ได้ (ตรวจสิทธิ์ข้างใน)" "select has_function_privilege('authenticated', '$S.app_save_job(jsonb)', 'execute')" "t"
 # ── app_set_member: เจ้าของจัดการพนักงาน ──
 SGH="$(val "select branch_id from $S.branches where garage_id='$SG' and is_main")"
 expect_ok "เจ้าของเพิ่มพนักงานใหม่ด้วยอีเมล (บทบาทช่าง สาขาหลัก)" "$(as_sql $SOWN $SG "select $S.app_set_member('New.Tech@Example.test', 'mechanic', '$SGH', true)")"

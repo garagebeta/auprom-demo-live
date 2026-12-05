@@ -1133,10 +1133,13 @@ declare
   role_list record;
   dk text; dv jsonb; dno text;
   skipped integer := 0;
+  jobs_only boolean := coalesce(p_side ->> 'jobsOnly', '') = 'true';
 begin
   if coalesce(current_setting('auprom_mt_dev.importing', true), '') <> 'on' then
-    raise exception '_import_into: ต้องเรียกผ่าน import_garage_json หรือ app_save_garage เท่านั้น';
+    raise exception '_import_into: ต้องเรียกผ่าน import_garage_json, app_save_garage หรือ app_save_job เท่านั้น';
   end if;
+  -- jobsOnly (app_save_job): ข้ามตั้งค่า / พนักงาน / ลูกค้า / บัญชีดำ / สต็อก — เขียนเฉพาะใบงานที่ส่งมา
+  if not jobs_only then
   -- ตั้งค่า / แจ้งเตือน / รายการอ้างอิง
   insert into auprom_mt_dev.garage_settings (garage_id, doc_settings, repair_qc, pre_qc)
   values (g, case when jsonb_typeof(shop -> 'docs') = 'object' then (shop -> 'docs') - 'branch' else '{}'::jsonb end,
@@ -1187,6 +1190,7 @@ begin
     if iid is not null and auprom_mt_dev._t(c, 'id') <> '' then item_map := item_map || jsonb_build_object(auprom_mt_dev._t(c, 'id'), iid); end if;
     iid := null;
   end loop;
+  end if; -- not jobs_only
 
   -- ใบงาน
   for j in select e from jsonb_array_elements(auprom_mt_dev._a(p_doc -> 'jobs')) e where jsonb_typeof(e) = 'object' loop
@@ -2081,6 +2085,90 @@ begin
   return auprom_mt_dev._iso(stamp);
 end $$;
 
+-- บันทึกใบงานทีละใบ (ทุกบทบาทยกเว้น viewer) — ไม่แตะใบงานอื่น ตั้งค่าอู่ ลูกค้า หรือสต็อก
+-- ใบงานเดิม: ต้อง "เห็น" ใบนั้นอยู่ (ช่าง/ผู้รับเหมา = ใบที่มอบหมายให้ตัวเอง) ; ใบใหม่: เฉพาะบทบาทที่บันทึกทั้งอู่ได้ (สาขาหลัก)
+-- คืน savedAt ใหม่ของอู่
+create or replace function auprom_mt_dev.app_save_job(p_job jsonb) returns text
+language plpgsql security definer set search_path = pg_catalog, auprom_mt_dev as $$
+#variable_conflict use_column
+declare
+  g uuid := auprom_mt_dev.active_garage_id();
+  me uuid := auprom_mt_dev.current_user_id();
+  lid text;
+  jid uuid; b uuid; nid uuid;
+  crew boolean;
+  stamp timestamptz;
+begin
+  if g is null then raise exception 'ยังไม่ได้เลือกอู่' using errcode = '42501'; end if;
+  if jsonb_typeof(p_job) is distinct from 'object' then raise exception 'ข้อมูลใบงานไม่ถูกต้อง'; end if;
+  lid := btrim(coalesce(p_job ->> 'id', ''));
+  if lid = '' then raise exception 'ใบงานต้องมี id'; end if;
+  perform 1 from auprom_mt_dev.garages where garage_id = g and status = 'active' for update;
+  if not found then raise exception 'ไม่มีสิทธิ์บันทึกข้อมูลอู่นี้' using errcode = '42501'; end if;
+
+  select job_id, branch_id into jid, b from auprom_mt_dev.jobs where garage_id = g and legacy_id = lid for update;
+  if jid is null then
+    select branch_id into b from auprom_mt_dev.branches where garage_id = g and is_main;
+    if b is null or not auprom_mt_dev.has_access(g, b, '{owner,manager,creator,accountant,advisor,qc_inspector}'::text[]) then
+      raise exception 'ไม่มีสิทธิ์สร้างใบงานใหม่' using errcode = '42501';
+    end if;
+    crew := false;
+  else
+    if not auprom_mt_dev.has_job_read(g, b, jid)
+       or not auprom_mt_dev.has_access(g, b, '{owner,manager,creator,accountant,advisor,qc_inspector,mechanic,contractor}'::text[]) then
+      raise exception 'ไม่มีสิทธิ์บันทึกใบงานนี้' using errcode = '42501';
+    end if;
+    crew := not auprom_mt_dev.has_access(g, b, '{owner,manager,creator,accountant,advisor,qc_inspector}'::text[]);
+  end if;
+
+  perform set_config('auprom_mt_dev.importing', 'on', true);
+  create temp table if not exists _job_pay on commit drop as select * from auprom_mt_dev.payments with no data;
+  create temp table if not exists _job_claims (claim_id uuid, legacy_id text) on commit drop;
+  create temp table if not exists _job_links (kind text, pk uuid) on commit drop;
+  create temp table if not exists _job_crew (staff_id uuid, duty text) on commit drop;
+  truncate _job_pay, _job_claims, _job_links, _job_crew;
+  if jid is not null then
+    insert into _job_pay select * from auprom_mt_dev.payments where garage_id = g and job_id = jid;
+    insert into _job_claims select claim_id, legacy_id from auprom_mt_dev.claims where garage_id = g and job_id = jid;
+    insert into _job_links select 'history', entry_id from auprom_mt_dev.job_history where garage_id = g and job_id = jid;
+    insert into _job_links select 'move', move_id from auprom_mt_dev.stock_moves where garage_id = g and job_id = jid;
+    -- ช่าง/ผู้รับเหมา: คงการมอบหมายของตัวเองไว้ (บันทึกแล้วยังเห็นใบงานนี้)
+    if crew then
+      insert into _job_crew select a.staff_id, a.duty from auprom_mt_dev.job_assignments a
+        join auprom_mt_dev.staff s on s.garage_id = a.garage_id and s.staff_id = a.staff_id
+        where a.garage_id = g and a.job_id = jid and s.user_id = me;
+    end if;
+    delete from auprom_mt_dev.payments where garage_id = g and job_id = jid;
+    delete from auprom_mt_dev.jobs where garage_id = g and job_id = jid;   -- ลูกทั้งหมด on delete cascade ; ประวัติ/สต็อก set null
+  end if;
+
+  perform auprom_mt_dev._import_into(g, b, jsonb_build_object('jobs', jsonb_build_array(p_job)), '{"jobsOnly": true}'::jsonb, false);
+
+  select job_id into nid from auprom_mt_dev.jobs where garage_id = g and legacy_id = lid;
+  if nid is null then raise exception 'บันทึกใบงานไม่สำเร็จ'; end if;
+  if jid is not null and nid <> jid then
+    update auprom_mt_dev.jobs set job_id = jid where garage_id = g and job_id = nid;   -- ลูกตามด้วย on update cascade
+    nid := jid;
+  end if;
+  if jid is not null then
+    insert into auprom_mt_dev.job_assignments (garage_id, branch_id, job_id, staff_id, duty)
+      select g, b, nid, c.staff_id, c.duty from _job_crew c on conflict do nothing;
+    update auprom_mt_dev.job_history h set job_id = nid from _job_links l
+      where l.kind = 'history' and h.garage_id = g and h.entry_id = l.pk;
+    update auprom_mt_dev.stock_moves s set job_id = nid from _job_links l
+      where l.kind = 'move' and s.garage_id = g and s.move_id = l.pk;
+    -- เงินที่รับแล้วผูกกลับใบงานเดิม ; เคลมจับคู่ด้วย legacy id (เคลมที่ถูกลบ → ไม่ผูกเคลม)
+    update _job_pay p set claim_id = (select c.claim_id from auprom_mt_dev.claims c join _job_claims o on o.legacy_id = c.legacy_id
+                                       where o.claim_id = p.claim_id and c.garage_id = g and c.job_id = nid limit 1)
+      where p.claim_id is not null;
+    insert into auprom_mt_dev.payments select * from _job_pay;
+  end if;
+
+  update auprom_mt_dev.garages set updated_at = clock_timestamp() where garage_id = g returning updated_at into stamp;
+  perform set_config('auprom_mt_dev.importing', '', true);
+  return auprom_mt_dev._iso(stamp);
+end $$;
+
 -- เจ้าของอู่เพิ่ม/แก้สิทธิ์พนักงานด้วยอีเมล (อู่ที่เลือกอยู่) — ตั้งเจ้าของเพิ่มไม่ได้ (ผู้ดูแลแพลตฟอร์มทำ)
 create or replace function auprom_mt_dev.app_set_member(p_email text, p_role text, p_branch uuid default null, p_active boolean default true)
 returns uuid language plpgsql security definer set search_path = pg_catalog, auprom_mt_dev as $$
@@ -2129,7 +2217,7 @@ grant execute on function auprom_mt_dev.current_user_id(), auprom_mt_dev.active_
   auprom_mt_dev.create_garage(text, text, text, text, text), auprom_mt_dev.platform_list_garages(),
   auprom_mt_dev.platform_set_garage_status(uuid, text), auprom_mt_dev._iso(timestamptz), auprom_mt_dev.app_export_garage(uuid),
   auprom_mt_dev._export_job(auprom_mt_dev.jobs), auprom_mt_dev._export_claim(auprom_mt_dev.claims), auprom_mt_dev.app_save_garage(jsonb, text),
-  auprom_mt_dev.app_set_member(text, text, uuid, boolean) to authenticated, service_role;
+  auprom_mt_dev.app_save_job(jsonb), auprom_mt_dev.app_set_member(text, text, uuid, boolean) to authenticated, service_role;
 grant execute on function auprom_mt_dev.ensure_app_user(uuid, text, text), auprom_mt_dev.import_garage_json(jsonb, text, text, jsonb),
   auprom_mt_dev.undo_import(uuid), auprom_mt_dev.reconcile_garage_json(jsonb, uuid, jsonb, boolean),
   auprom_mt_dev.grant_platform_admin(text, text), auprom_mt_dev.revoke_platform_admin(text) to service_role;
