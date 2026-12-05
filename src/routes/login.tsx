@@ -13,13 +13,17 @@ import {
   signIn,
 } from "@/lib/auth/client";
 import { useCurrentUserState } from "@/lib/auth/use-current-user";
-import { requestSignupOtpFn, verifySignupOtpFn } from "@/lib/signup-gate";
+import { loginOptionsFn, requestSignupOtpFn, verifySignupOtpFn } from "@/lib/signup-gate";
 
-export const Route = createFileRoute("/login")({ component: Login });
+export const Route = createFileRoute("/login")({
+  loader: () => loginOptionsFn(),
+  component: Login,
+});
 
 const LAST_EMAIL_KEY = "ou-prom.last-email";
 
 function Login() {
+  const { locked } = Route.useLoaderData();
   const { user, isPending } = useCurrentUserState();
   const [mode, setMode] = useState<"signin" | "signup">("signin");
   const [name, setName] = useState("");
@@ -124,7 +128,7 @@ function Login() {
           {isPending ? " ถ้าเคยเข้าไว้ ระบบจะพาเข้าอู่ให้เอง" : ""}
         </p>
 
-        {authEnabled ? (
+        {authEnabled && !locked ? (
           <div className="mt-5 grid gap-2">
             {GROK_PROVIDERS.map((p) => (
               <Button
@@ -138,15 +142,19 @@ function Login() {
               </Button>
             ))}
           </div>
-        ) : (
+        ) : authEnabled ? null : (
           <p className="mt-5 text-sm text-muted">ระบบล็อกอินยังไม่เปิด</p>
         )}
 
-        <div className="my-5 flex items-center gap-3 text-xs text-subtle">
-          <span className="h-px flex-1 bg-border" />
-          หรือใช้อีเมลของอู่
-          <span className="h-px flex-1 bg-border" />
-        </div>
+        {locked ? (
+          <div className="mt-5" />
+        ) : (
+          <div className="my-5 flex items-center gap-3 text-xs text-subtle">
+            <span className="h-px flex-1 bg-border" />
+            หรือใช้อีเมลของอู่
+            <span className="h-px flex-1 bg-border" />
+          </div>
+        )}
 
         <form onSubmit={onEmail} className="grid gap-3">
           {mode === "signup" ? (
@@ -224,13 +232,15 @@ function Login() {
           </a>
         </p>
 
-        <button
-          type="button"
-          className="mt-4 w-full text-center text-sm text-accent hover:underline"
-          onClick={() => setMode(mode === "signup" ? "signin" : "signup")}
-        >
-          {mode === "signup" ? "มีบัญชีแล้ว — เข้าสู่ระบบ" : "ยังไม่มีบัญชี — สมัครให้อู่"}
-        </button>
+        {locked ? null : (
+          <button
+            type="button"
+            className="mt-4 w-full text-center text-sm text-accent hover:underline"
+            onClick={() => setMode(mode === "signup" ? "signin" : "signup")}
+          >
+            {mode === "signup" ? "มีบัญชีแล้ว — เข้าสู่ระบบ" : "ยังไม่มีบัญชี — สมัครให้อู่"}
+          </button>
+        )}
       </Card>
     </main>
   );

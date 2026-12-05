@@ -22,3 +22,9 @@ export const verifySignupOtpFn = createServerFn({ method: "POST" })
     const { verifySignupOtp } = await import("@/lib/signup-gate.server");
     return verifySignupOtp(data.email, data.code);
   });
+
+export const loginOptionsFn = createServerFn({ method: "GET" }).handler(async () => {
+  const { demoLockFrom } = await import("@/lib/demo-lock");
+  return { locked: demoLockFrom(process.env).locked };
+});
+

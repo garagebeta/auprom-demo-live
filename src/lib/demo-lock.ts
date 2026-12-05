@@ -24,3 +24,9 @@ export function emailAllowed(lock: DemoLock, email: string | null | undefined): 
   const e = (email ?? "").trim().toLowerCase();
   return e !== "" && lock.allowed.includes(e);
 }
+
+/** ของที่แสดงบนหน้าเข้าสู่ระบบเมื่อเว็บไม่ได้ล็อก: ปุ่ม Google/X และลิงก์สมัครให้อู่ */
+export function publicLoginExtras(lock: DemoLock): { social: boolean; signup: boolean } {
+  if (lock.locked) return { social: false, signup: false };
+  return { social: true, signup: true };
+}

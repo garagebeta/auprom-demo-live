@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { authSubFor, claimsFor, mtConfigFrom, q } from "./mt-config.ts";
-import { demoLockFrom, emailAllowed } from "../demo-lock.ts";
+import { demoLockFrom, emailAllowed, publicLoginExtras } from "../demo-lock.ts";
 
 test("MT_SCHEMA: ปิดเมื่อไม่ตั้ง ; อนุญาตเฉพาะ auprom_mt_<ชื่อ> ; ห้าม schema จริง/ของคนอื่น", () => {
   assert.equal(mtConfigFrom({}), null);
@@ -41,4 +41,10 @@ test("ล็อกเว็บ: โหมดฐานข้อมูลล็อ
   assert.equal(emailAllowed(lock, "other@example.test"), false);
   assert.equal(emailAllowed(lock, ""), false);
   assert.equal(emailAllowed(lock, null), false);
+});
+
+test("หน้าเข้าสู่ระบบ: โหมดล็อกซ่อนปุ่ม Google/X และลิงก์สมัคร ; โหมดปกติแสดง", () => {
+  assert.deepEqual(publicLoginExtras(demoLockFrom({})), { social: true, signup: true });
+  assert.deepEqual(publicLoginExtras(demoLockFrom({ DEMO_LOCKED: "1" })), { social: false, signup: false });
+  assert.deepEqual(publicLoginExtras(demoLockFrom({ MT_SCHEMA: "auprom_mt_demo" })), { social: false, signup: false });
 });
