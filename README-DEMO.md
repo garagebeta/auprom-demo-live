@@ -23,3 +23,8 @@ Source: the live Grok Build project export of 2 Dec 2026, sanitized for a public
 
 `npm run typecheck && npm run lint && npm test`, then
 `SMOKE_EMAIL=x@test.invalid SMOKE_PASSWORD_FILE=<600 file> node scripts/demo-email-login-smoke.mjs <url>`.
+
+## อัปเดต schema ของเว็บสาธิต (auprom_mt_demo)
+ไฟล์ `supabase/migrations/20261205090000_auprom_mt_demo.sql` รันซ้ำได้ แต่ท้ายไฟล์มีการเพิกถอนสิทธิ์ฟังก์ชันทั้งหมดก่อนให้สิทธิ์ใหม่
+→ **หลังรันซ้ำต้องรัน `supabase/demo/auprom_mt_demo_setup.sql` (หรืออย่างน้อยบรรทัด `grant execute on function auprom_mt_demo.ensure_app_user(uuid, text, text) to auprom_demo_rls`) ตามทุกครั้ง**
+ไม่เช่นนั้นเว็บจะขึ้น "ยังอ่านข้อมูลอู่จากคลาวด์ไม่ได้" (ผูกบัญชีผู้ล็อกอินกับ app_users ไม่ได้). เกิดแล้วครั้งหนึ่งตอนเพิ่มฟังก์ชันประวัติ 5 ธ.ค. 2026 (แก้แล้ว)

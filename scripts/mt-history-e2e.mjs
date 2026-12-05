@@ -61,9 +61,14 @@ try {
   await settle();
   await page.goto(`${base}/garages`);
   await settle();
+  if (shots) await page.screenshot({ path: `${shots}/00-garages.png` });
+  // อู่เดียวอาจถูกเลือกให้อัตโนมัติ (ไม่มีปุ่ม "เข้าอู่นี้") — ถ้ามีปุ่มก็กดตามชื่ออู่
   const card = page.locator("div", { hasText: garage }).filter({ has: page.getByRole("button", { name: "เข้าอู่นี้" }) }).last();
-  await card.getByRole("button", { name: "เข้าอู่นี้" }).first().click();
-  await page.waitForURL((u) => !u.pathname.startsWith("/garages"), { timeout: 30_000 }).catch(() => undefined);
+  const enter = card.getByRole("button", { name: "เข้าอู่นี้" }).first();
+  if (await enter.waitFor({ timeout: 10_000 }).then(() => true).catch(() => false)) {
+    await enter.click();
+    await page.waitForURL((u) => !u.pathname.startsWith("/garages"), { timeout: 30_000 }).catch(() => undefined);
+  }
   await settle();
   const mark = `ทดสอบประวัติ-${Date.now().toString(36)}`;
   const st1 = await editNotes(mark);
