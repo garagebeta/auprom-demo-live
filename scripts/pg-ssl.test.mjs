@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { BUNDLED_CA_PATH, hardenedDatabaseUrl, isLocalDbHost, pgSslFor } from "./pg-ssl.mjs";
+import { BUNDLED_CA_PATH, BUNDLED_CA_PEM, hardenedDatabaseUrl, isLocalDbHost, pgConnectOptions, pgSslFor } from "./pg-ssl.mjs";
 
 test("โฮสต์เครื่องตัวเองไม่บังคับ TLS", () => {
   assert.equal(isLocalDbHost("localhost"), true);
@@ -47,4 +47,12 @@ test("PGSSLROOTCERT เพิ่มใบที่ระบุ", () => {
   );
   const ssl = pgSslFor("postgres://u:p@db.example.com:5432/db", { PGSSLROOTCERT: p });
   assert.ok(ssl.ca.some((c) => c.includes("TUlJCg==")));
+});
+
+test("ใบที่ฝังในโค้ดตรงกับไฟล์ และ pgConnectOptions ส่ง ssl พร้อม CA", () => {
+  assert.equal(BUNDLED_CA_PEM.trim(), readFileSync(BUNDLED_CA_PATH, "utf8").trim());
+  const opt = pgConnectOptions("postgres://u:p@db.example.com:5432/db?sslmode=no-verify");
+  assert.equal(opt.ssl.rejectUnauthorized, true);
+  assert.ok(opt.ssl.ca.some((c) => c.includes(BUNDLED_CA_PEM.slice(0, 40))));
+  assert.doesNotMatch(opt.connectionString, /sslmode/);
 });
