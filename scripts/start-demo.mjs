@@ -61,8 +61,30 @@ async function isolate(baseUrl) {
   return { mode: "separate-schema", url };
 }
 
+// โหมดฐานข้อมูลหลายอู่ (DEMO_APP_SCHEMA): ตาราง login/ไฟล์ของแอปอยู่ใน schema ที่ role ของแอปเป็นเจ้าของอยู่แล้ว
+// (search_path ตั้งที่ role ในฐานข้อมูล) — ไม่สร้างฐาน/สคีมาใหม่ แค่ตรวจว่าใช้ schema นั้นจริง
+async function applyOwnSchema(baseUrl, schema) {
+  if (!/^[a-z_][a-z0-9_]*$/.test(schema) || ["public", "pg_catalog", "information_schema", "auth", "storage"].includes(schema))
+    throw new Error("DEMO_APP_SCHEMA ไม่อนุญาต");
+  await withClient(baseUrl, async (c) => {
+    const r = await c.query("select current_schema() as s, current_user as u");
+    if (r.rows[0].s !== schema) throw new Error(`current_schema ไม่ใช่ ${schema} (ตั้ง search_path ที่ role ก่อน)`);
+    const mt = process.env.MT_SCHEMA?.trim();
+    if (mt) {
+      const rls = process.env.MT_RLS_ROLE?.trim() || "auprom_demo_rls";
+      const ok = await c.query(
+        "select pg_has_role(current_user, $1, 'MEMBER') and has_schema_privilege($1, $2, 'USAGE') as ok",
+        [rls, mt],
+      );
+      if (!ok.rows[0].ok) throw new Error("role ของแอปสลับไปใช้ MT_SCHEMA ไม่ได้");
+    }
+  });
+  return { mode: "own-schema", url: baseUrl };
+}
+
 if (base) {
-  const { mode, url } = await isolate(base);
+  const appSchema = process.env.DEMO_APP_SCHEMA?.trim();
+  const { mode, url } = appSchema ? await applyOwnSchema(base, appSchema) : await isolate(base);
   console.log(
     `[demo-db] isolation: ${mode} (original database name not shown; demo database=${DEMO_DB_NAME}, schema=${DEMO_SCHEMA})`,
   );
@@ -76,6 +98,11 @@ if (base) {
   if (migrate.status !== 0) {
     console.error("[demo-db] migrations failed — not starting the server");
     process.exit(migrate.status ?? 1);
+  }
+  const boot = spawnSync(process.execPath, [join(here, "bootstrap-owner.mjs")], { stdio: "inherit", env: process.env });
+  if (boot.status !== 0) {
+    console.error("[demo-db] owner bootstrap failed — not starting the server");
+    process.exit(boot.status ?? 1);
   }
 }
 

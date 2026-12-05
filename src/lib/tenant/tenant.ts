@@ -41,10 +41,10 @@ export const ROLE_GROUPS: Record<Action, readonly Role[]> = {
   money_read: ["owner", "manager", "creator", "accountant", "advisor", "viewer"],
   admin: ["owner", "manager", "creator"],
   owner: ["owner"],
-  // สต็อก (stock_items / stock_moves / ตัดสต็อกจากใบงาน / รายงานสต็อก): เฉพาะเจ้าของ/ผู้จัดการ/เสมียน
-  // ช่าง-ผู้รับเหมาห้ามแตะทั้งอ่านและเขียน ; viewer อ่านได้อย่างเดียว — ต้องตรง r_stock_w / r_stock_r ใน migration
+  // สต็อก (stock_items / stock_moves / ตัดสต็อกจากใบงาน / รายงานสต็อก): เขียนได้เฉพาะเจ้าของ/ผู้จัดการ/เสมียน
+  // อ่านอย่างเดียว: viewer, creator, บัญชี, ผู้ตรวจ QC ; ช่าง-ผู้รับเหมาห้ามแตะทั้งอ่านและเขียน — ต้องตรง r_stock_w / r_stock_r ใน migration
   stock: ["owner", "manager", "advisor"],
-  stock_read: ["owner", "manager", "advisor", "viewer"],
+  stock_read: ["owner", "manager", "advisor", "viewer", "creator", "accountant", "qc_inspector"],
 };
 
 export const CREW_ROLES: readonly Role[] = ["mechanic", "contractor"];

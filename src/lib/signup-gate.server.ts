@@ -1,6 +1,9 @@
 import { createHash, randomInt, timingSafeEqual } from "node:crypto";
 import { getRequest } from "@tanstack/react-start/server";
 import { storageDownload, storageUpload } from "@/lib/object-storage.server";
+import { demoLockFrom, emailAllowed } from "@/lib/demo-lock";
+
+const LOCKED_MESSAGE = "เว็บนี้ปิดรับสมัครสมาชิก เข้าได้เฉพาะบัญชีที่ได้รับอนุญาต";
 
 /** DEMO: the developer (creator) address comes from the environment; synthetic default. */
 export const DEVELOPER_EMAIL = (process.env.DEMO_DEVELOPER_EMAIL?.trim() || "creator@test.invalid").toLowerCase();
@@ -85,6 +88,7 @@ function demoTestCode(email: string, code: string): string | undefined {
 }
 
 export async function requestSignupOtp(emailRaw: string, nameRaw: string) {
+  if (demoLockFrom(process.env).locked) throw new Error(LOCKED_MESSAGE);
   const email = cleanEmail(emailRaw);
   if (!email.includes("@") || email.length > 120) throw new Error("อีเมลไม่ถูกต้อง");
   const name = nameRaw.replace(/\s+/g, " ").trim().slice(0, 80);
@@ -134,6 +138,8 @@ export async function verifySignupOtp(emailRaw: string, codeRaw: string) {
 
 export async function assertSignupAllowed(emailRaw: string | null | undefined) {
   const email = cleanEmail(emailRaw || "");
+  // เว็บล็อก: ไม่มีการสมัครผ่านหน้าเว็บเลย (บัญชีที่อนุญาตถูกสร้างตอนเริ่มเซิร์ฟเวอร์จาก ENV)
+  if (demoLockFrom(process.env).locked) throw new Error(LOCKED_MESSAGE);
   if (!email.includes("@")) throw new Error("สมัครสมาชิกต้องได้รับอนุญาตจาก Developer ก่อน");
   const gate = await readGate();
   const grant = gate.grants.find((item) => item.email === email && item.exp > Date.now());
@@ -152,4 +158,14 @@ export async function listSignupRequests() {
       exp: row.exp,
       sent: row.sent,
     }));
+}
+
+/** ทุกการเข้าสู่ระบบ (ทุกวิธี) — เว็บล็อกแล้วต้องเป็นอีเมลที่อนุญาตเท่านั้น */
+export async function assertSignInAllowed(userId: string) {
+  const lock = demoLockFrom(process.env);
+  if (!lock.locked) return;
+  const { getSql } = await import("@/lib/db");
+  const sql = await getSql();
+  const rows = await sql<{ email: string }>`select email from "user" where id = ${userId} limit 1`;
+  if (!emailAllowed(lock, rows[0]?.email)) throw new Error("บัญชีนี้ไม่ได้รับอนุญาตให้เข้าเว็บนี้");
 }

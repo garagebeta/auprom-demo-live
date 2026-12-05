@@ -35,9 +35,33 @@ export const createGarageFn = createServerFn({ method: "POST" })
 export const addStaffFn = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
   .validator((data: unknown) =>
-    z.object({ garageId: z.string().uuid(), email: z.string().max(200), role: z.enum(ROLES) }).parse(data),
+    z
+      .object({
+        garageId: z.string().uuid(),
+        email: z.string().max(200),
+        role: z.enum(ROLES),
+        branchId: z.string().uuid().nullable().optional(),
+        active: z.boolean().optional(),
+      })
+      .parse(data),
   )
   .handler(async ({ context, data }) => {
     await (await admin()).addStaff(ctx(context), data);
+    return { ok: true as const };
+  });
+
+/** ทีมงานและสาขาของอู่ที่เลือก (โหมดฐานข้อมูล) */
+export const listTeamFn = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((data: unknown) => z.object({ garageId: z.string().uuid() }).parse(data))
+  .handler(async ({ context, data }) => (await admin()).listTeam(ctx(context), data.garageId));
+
+export const addBranchFn = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((data: unknown) =>
+    z.object({ garageId: z.string().uuid(), code: z.string().min(1).max(12), name: z.string().min(1).max(120) }).parse(data),
+  )
+  .handler(async ({ context, data }) => {
+    await (await admin()).addBranch(ctx(context), data);
     return { ok: true as const };
   });

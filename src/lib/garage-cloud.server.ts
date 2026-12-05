@@ -22,6 +22,7 @@ import {
   type TenantDirectory,
 } from "@/lib/tenant/tenant";
 import type { BlacklistEntry, Customer, Job, ShopInfo } from "@/lib/types";
+import { loadMtDirectory, mtEnabled, mtExport, mtSave, MtConflictError } from "@/lib/mt/mt-db.server";
 import { emptyShop } from "@/lib/types";
 
 export type GarageBlob = {
@@ -118,8 +119,13 @@ export function tenantDirectoryPath(email: string): string {
   return `tenancy/users/${pathSafe(email)}.json`;
 }
 
-/** ไม่มีไฟล์สิทธิ์ = โหมดเดิม (หนึ่งอีเมลหนึ่งอู่) ; มี = ต้องเลือกอู่ที่เป็นสมาชิกเท่านั้น */
-export async function loadTenantDirectory(email: string | null): Promise<TenantDirectory | null> {
+/** ไม่มีไฟล์สิทธิ์ = โหมดเดิม (หนึ่งอีเมลหนึ่งอู่) ; มี = ต้องเลือกอู่ที่เป็นสมาชิกเท่านั้น
+ *  โหมดฐานข้อมูลหลายอู่ (MT_SCHEMA): สิทธิ์มาจากตาราง memberships เสมอ ไม่มีโหมดเดิม (ไม่มีสิทธิ์ = ว่าง) */
+export async function loadTenantDirectory(email: string | null, userId?: string): Promise<TenantDirectory | null> {
+  if (mtEnabled()) {
+    if (!userId || !email) return { memberships: [], garages: [] };
+    return loadMtDirectory({ userId, email });
+  }
   if (!email) return null;
   const raw = await storageDownload(tenantDirectoryPath(email)).catch(() => null);
   if (!raw) return null;
@@ -268,7 +274,7 @@ export async function ownerFromAuth(context: {
   bearerToken?: string;
 }): Promise<ShopOwner> {
   const base: ShopOwner = await identityFromAuth(context);
-  return applyTenant(base, await loadTenantDirectory(base.email), requestHeaders());
+  return applyTenant(base, await loadTenantDirectory(base.email, base.userId), requestHeaders());
 }
 
 function backupId(): string {
@@ -344,6 +350,8 @@ export async function loadGarageBlob(owner: ShopOwner, fresh = false): Promise<G
 }
 
 async function loadGarageBlobRaw(owner: ShopOwner, fresh = false): Promise<GarageBlob | null> {
+  // โหมดฐานข้อมูล: ผลขึ้นกับสิทธิ์ของผู้ใช้แต่ละคน (RLS) จึงไม่ใช้ cache ร่วม
+  if (mtEnabled()) return loadMtBlob(owner);
   if (!fresh) {
     const cached = blobCache.get(owner.ownerKey);
     if (cached && Date.now() - cached.at < BLOB_CACHE_MS) return cached.blob;
@@ -351,6 +359,14 @@ async function loadGarageBlobRaw(owner: ShopOwner, fresh = false): Promise<Garag
   const blob = await loadGarageBlobFresh(owner);
   rememberBlob(owner.ownerKey, blob);
   return blob;
+}
+
+/** อ่านทั้งอู่จากฐานข้อมูล (ต้องเลือกอู่แล้ว — ไม่มีโหมดเดิม) */
+async function loadMtBlob(owner: ShopOwner): Promise<GarageBlob | null> {
+  if (!owner.garageId) throw new Error("กรุณาเลือกอู่ก่อน");
+  const doc = await mtExport({ userId: owner.userId, email: owner.email }, owner.garageId);
+  const blob = parseBlob(JSON.stringify(doc), owner.ownerKey);
+  return blob ? { ...blob, ownerKey: owner.ownerKey } : null;
 }
 
 async function loadGarageBlobFresh(owner: ShopOwner): Promise<GarageBlob | null> {
@@ -577,12 +593,12 @@ async function writeBlob(
     await storageUpload(mediaObjectPath(owner.ownerKey, id), body, "text/plain");
   }
   const path = garageObjectPath(owner.ownerKey);
-  if (expectedEtag !== undefined) {
+  if (expectedEtag !== undefined && !mtEnabled()) {
     const stamp = await storageStamp(path).catch(() => null);
     const live = stamp?.etag || "";
     if (live !== (expectedEtag || "")) throw new Error("CONFLICT");
   }
-  const existing = known !== undefined ? known : await readBlobAt(path, owner.ownerKey);
+  const existing = known !== undefined ? known : mtEnabled() ? await loadMtBlob(owner) : await readBlobAt(path, owner.ownerKey);
   if (
     !allowShrink &&
     existing &&
@@ -600,7 +616,19 @@ async function writeBlob(
     shop: emptyShop(stockSafeShop),
     savedAt: new Date().toISOString(),
   };
-  await storageUpload(path, JSON.stringify(next));
+  if (mtEnabled()) {
+    if (!owner.garageId) throw new Error("กรุณาเลือกอู่ก่อน");
+    // ตรวจชนกันด้วยเวลาบันทึกของอู่ในฐานข้อมูล (แทน etag ของไฟล์)
+    const expected = expectedEtag !== undefined ? (known?.savedAt ?? null) : null;
+    try {
+      next.savedAt = await mtSave({ userId: owner.userId, email: owner.email }, owner.garageId, next, expected);
+    } catch (err) {
+      if (err instanceof MtConflictError) throw new Error("CONFLICT");
+      throw err;
+    }
+  } else {
+    await storageUpload(path, JSON.stringify(next));
+  }
   if (!owner.garageId) await storageUpload(aliasObjectPath(owner.userId), owner.ownerKey, "text/plain");
   try {
     await storageUpload(garageRevPath(owner.ownerKey), next.savedAt, "text/plain");
@@ -622,8 +650,9 @@ export async function patchGarageBlob(
       for (let attempt = 0; attempt < 3; attempt += 1) {
         forgetBlob(owner.ownerKey);
         const path = garageObjectPath(owner.ownerKey);
-        const stamp = await storageStamp(path).catch(() => null);
-        const expectedEtag = stamp ? stamp.etag : undefined;
+        const stamp = mtEnabled() ? null : await storageStamp(path).catch(() => null);
+        // โหมดฐานข้อมูล: "" = ให้ writeBlob ตรวจชนกันด้วย savedAt ของข้อมูลที่อ่านมา
+        const expectedEtag = mtEnabled() ? "" : stamp ? stamp.etag : undefined;
         const current = (await loadGarageBlobRaw(owner, true)) ?? emptyGarageBlob(owner.ownerKey);
         const next = await patch(current);
         try {

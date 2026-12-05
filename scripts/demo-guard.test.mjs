@@ -35,7 +35,7 @@ const j = (...p) => p.join("");
 // Schema/migration SQL, its docs and its two helper scripts legitimately name the database vendor and the
 // service role (they describe grants). Only those two generic words are allowed there; project ids, keys,
 // real addresses and names stay forbidden everywhere.
-const SCHEMA_PATHS = /^(supabase|docs)\/|^scripts\/(gen|test)-schema-(v2|mt)\.sh$|^scripts\/mt-import-sql(\.test)?\.mjs$/;
+const SCHEMA_PATHS = /^(supabase|docs)\/|^scripts\/(gen|test)-schema-(v2|mt)\.sh$|^scripts\/mt-import-sql(\.test)?\.mjs$|^scripts\/local-mt-demo\.sh$/;
 const SCHEMA_WORDS = new Set([j("supa", "base"), j("service", "_role")]);
 const FORBIDDEN = [
   [j("supa", "base"), "i", "external storage provider reference"],

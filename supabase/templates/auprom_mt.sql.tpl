@@ -39,6 +39,8 @@ create schema if not exists __SCHEMA__;
 create or replace function __SCHEMA__.touch_row() returns trigger
 language plpgsql set search_path = pg_catalog as $$
 begin
+  -- ระหว่าง import / บันทึกทั้งอู่จากแอป: เวลาแก้ไขมาจากข้อมูลต้นทางแล้ว ไม่ทับ
+  if coalesce(current_setting('__SCHEMA__.importing', true), '') = 'on' then return new; end if;
   if (to_jsonb(new) - 'updated_at' - 'version') is distinct from (to_jsonb(old) - 'updated_at' - 'version') then
     new.updated_at := now();
     new.version := old.version + 1;
@@ -382,6 +384,7 @@ create table if not exists __SCHEMA__.claims (
   parts            jsonb not null default '[]'::jsonb,   -- ClaimPart[] (area/severity)
   emcs             jsonb not null default '{}'::jsonb,   -- ฟิลด์ EMCS (eclaimNo, policyNo, lumps, printedTotals ...)
   comments         jsonb not null default '[]'::jsonb,
+  position         integer not null default 0,     -- ลำดับเคลมในใบงาน
   created_at       timestamptz not null default now(),
   updated_at       timestamptz not null default now(),
   version          integer not null default 1,
@@ -465,6 +468,7 @@ create table if not exists __SCHEMA__.job_part_lines (
 create table if not exists __SCHEMA__.job_qc_items (
   garage_id uuid not null, branch_id uuid not null, job_id uuid not null,
   item_id   uuid not null default gen_random_uuid(),
+  legacy_id text,                                 -- id เดิมในแอป (คงไว้ให้แอปอ้างอิงได้หลังบันทึก)
   phase     text not null check (phase in ('pre','repair')),
   label     text not null default '',
   result    text not null default 'pending' check (result in ('pending','ok','fail')),
@@ -478,6 +482,7 @@ create table if not exists __SCHEMA__.job_qc_items (
 create table if not exists __SCHEMA__.job_installments (
   garage_id uuid not null, branch_id uuid not null, job_id uuid not null,
   installment_id uuid not null default gen_random_uuid(),
+  legacy_id text,
   amount    numeric(14,2) not null default 0,
   due_at    text not null default '',
   paid_at   text not null default '',
@@ -490,6 +495,7 @@ create table if not exists __SCHEMA__.job_installments (
 create table if not exists __SCHEMA__.job_money_notes (
   garage_id uuid not null, branch_id uuid not null, job_id uuid not null,
   note_id   uuid not null default gen_random_uuid(),
+  legacy_id text,
   claim_id  uuid,
   category  text not null check (category in ('charge','extra','old_damage')),
   label     text not null default '',
@@ -623,6 +629,7 @@ create table if not exists __SCHEMA__.stock_items (
   min_qty   numeric(12,3) not null default 0,
   cost      numeric(14,2) not null default 0,
   location  text not null default '',
+  position  integer not null default 0,            -- ลำดับในรายการของแอป
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
   version   integer not null default 1,
@@ -978,7 +985,7 @@ declare
   r_view  text := quote_literal('{owner,manager,creator,accountant,advisor,qc_inspector,viewer}') || '::text[]';
   r_admin text := quote_literal('{owner,manager,creator}') || '::text[]';
   r_stock_w text := quote_literal('{owner,manager,advisor}') || '::text[]';
-  r_stock_r text := quote_literal('{owner,manager,advisor,viewer}') || '::text[]';
+  r_stock_r text := quote_literal('{owner,manager,advisor,viewer,creator,accountant,qc_inspector}') || '::text[]';
   r_owner text := quote_literal('{owner}') || '::text[]';
   spec text[][];
   i int;
@@ -1104,17 +1111,13 @@ begin
   return sid;
 end $$;
 
--- p_doc  = เนื้อหา garage.json ทั้งไฟล์ ({ v, ownerKey, shop, customers, jobs, blacklist, savedAt })
--- p_slug = ชื่อย่อของอู่ใน .com (เช่น 'auprom')   p_owner_email = อีเมลเจ้าของ (ได้สิทธิ์ owner)
--- p_side = ไฟล์ข้างเคียง (ไม่บังคับ): { "history": [HistoryEntry...], "deviceSeats": [...] }
--- คืนค่า batch_id (ใช้กับ undo_import)  ถ้า ownerKey นี้ถูก import แล้วจะหยุด
-create or replace function __SCHEMA__.import_garage_json(p_doc jsonb, p_slug text, p_owner_email text default null, p_side jsonb default '{}'::jsonb)
-returns uuid language plpgsql security definer set search_path = pg_catalog, __SCHEMA__ as $$
+-- เนื้อหาการ import (ใช้ร่วมกันระหว่าง import_garage_json กับ app_save_garage) — เขียนลงอู่ g สาขา b ที่มีอยู่แล้ว
+-- คืนจำนวนรายการที่ข้าม ; p_stock = false → ไม่ import สต็อก
+create or replace function __SCHEMA__._import_into(g uuid, b uuid, p_doc jsonb, p_side jsonb, p_stock boolean)
+returns integer language plpgsql security definer set search_path = pg_catalog, __SCHEMA__ as $$
 #variable_conflict use_column
 declare
   shop jsonb := coalesce(p_doc -> 'shop', '{}'::jsonb);
-  owner_key text := __SCHEMA__._t(p_doc, 'ownerKey');
-  g uuid; b uuid; batch uuid; owner_uid uuid;
   j jsonb; c jsonb; x jsonb; o bigint; o2 bigint;
   jid uuid; cid uuid; vid uuid; clid uuid; did uuid; sid uuid; iid uuid;
   claim_map jsonb; damage_map jsonb;
@@ -1123,36 +1126,15 @@ declare
   role_list record;
   dk text; dv jsonb; dno text;
   skipped integer := 0;
-  counts jsonb;
 begin
-  perform set_config('__SCHEMA__.importing', 'on', true);
-  if jsonb_typeof(p_doc) is distinct from 'object' or jsonb_typeof(shop) is distinct from 'object' then
-    raise exception 'import: ข้อมูลไม่ใช่ garage.json (ต้องมี shop)';
+  if coalesce(current_setting('__SCHEMA__.importing', true), '') <> 'on' then
+    raise exception '_import_into: ต้องเรียกผ่าน import_garage_json หรือ app_save_garage เท่านั้น';
   end if;
-  if owner_key <> '' and exists (select 1 from __SCHEMA__.garages where legacy_owner_key = owner_key) then
-    raise exception 'import: ownerKey นี้ถูก import แล้ว ให้ undo_import ก่อน';
-  end if;
-
-  if coalesce(btrim(p_owner_email), '') <> '' then
-    insert into __SCHEMA__.app_users (email) values (lower(btrim(p_owner_email)))
-    on conflict (email) do update set email = excluded.email returning user_id into owner_uid;
-  end if;
-
-  insert into __SCHEMA__.garages (slug, name, phone, address, tax_id, owner_user_id, legacy_owner_key)
-  values (p_slug, coalesce(nullif(btrim(__SCHEMA__._t(shop, 'name')), ''), 'อู่พร้อม'), __SCHEMA__._t(shop, 'phone'),
-          __SCHEMA__._t(shop, 'address'), __SCHEMA__._t(shop -> 'docs', 'taxId'), owner_uid, nullif(owner_key, ''))
-  returning garage_id into g;
-  insert into __SCHEMA__.branches (garage_id, code, name, print_label, is_main)
-  values (g, 'HQ', coalesce(nullif(btrim(__SCHEMA__._t(shop -> 'docs', 'branch')), ''), 'สำนักงานใหญ่'), __SCHEMA__._t(shop -> 'docs', 'branch'), true)
-  returning branch_id into b;
-  if owner_uid is not null then
-    insert into __SCHEMA__.memberships (garage_id, user_id, role) values (g, owner_uid, 'owner');
-  end if;
-
   -- ตั้งค่า / แจ้งเตือน / รายการอ้างอิง
   insert into __SCHEMA__.garage_settings (garage_id, doc_settings, repair_qc, pre_qc)
   values (g, case when jsonb_typeof(shop -> 'docs') = 'object' then (shop -> 'docs') - 'branch' else '{}'::jsonb end,
-          __SCHEMA__._strs(shop -> 'repairQc'), __SCHEMA__._strs(shop -> 'preQc'));
+          __SCHEMA__._strs(shop -> 'repairQc'), __SCHEMA__._strs(shop -> 'preQc'))
+  on conflict (garage_id) do update set doc_settings = excluded.doc_settings, repair_qc = excluded.repair_qc, pre_qc = excluded.pre_qc, updated_at = now();
   insert into __SCHEMA__.notification_settings (garage_id, alert_lead_days, browser_notify, show_qc_bell, dismissed_alerts)
   values (g, least(30, greatest(0, coalesce(nullif(__SCHEMA__._n(shop, 'alertLeadDays'), 0), 1)))::int,
           coalesce(shop ->> 'browserNotify', 'false') = 'true', coalesce(shop ->> 'showQcBell', 'true') <> 'false',
@@ -1185,14 +1167,14 @@ begin
            __SCHEMA__._t(e, 'notes'), coalesce(__SCHEMA__._ts(e ->> 'createdAt'), now())
     from jsonb_array_elements(__SCHEMA__._a(p_doc -> 'blacklist')) e where jsonb_typeof(e) = 'object';
 
-  -- สต็อก (เข้าสาขาหลัก)
-  for c in select e from jsonb_array_elements(__SCHEMA__._a(shop -> 'stockItems')) e where jsonb_typeof(e) = 'object' loop
+  -- สต็อก (เข้าสาขาหลัก) — p_stock = false: ไม่แตะสต็อกเลย (ผู้บันทึกไม่มีสิทธิ์เขียนสต็อก)
+  for c, o in select e, ord from jsonb_array_elements(__SCHEMA__._a(case when p_stock then shop -> 'stockItems' end)) with ordinality x(e, ord) where jsonb_typeof(e) = 'object' loop
     if btrim(__SCHEMA__._t(c, 'name')) = '' then skipped := skipped + 1; continue; end if;
-    insert into __SCHEMA__.stock_items (garage_id, branch_id, legacy_id, name, sku, unit, qty, min_qty, cost, location)
+    insert into __SCHEMA__.stock_items (garage_id, branch_id, legacy_id, name, sku, unit, qty, min_qty, cost, location, position)
     values (g, b, nullif(__SCHEMA__._t(c, 'id'), ''), __SCHEMA__._t(c, 'name'),
             case when exists (select 1 from __SCHEMA__.stock_items s where s.garage_id = g and s.branch_id = b and lower(s.sku) = lower(__SCHEMA__._t(c, 'sku')))
                  then '' else __SCHEMA__._t(c, 'sku') end,
-            __SCHEMA__._t(c, 'unit'), __SCHEMA__._n(c, 'qty'), __SCHEMA__._n(c, 'minQty'), __SCHEMA__._n(c, 'cost'), __SCHEMA__._t(c, 'location'))
+            __SCHEMA__._t(c, 'unit'), __SCHEMA__._n(c, 'qty'), __SCHEMA__._n(c, 'minQty'), __SCHEMA__._n(c, 'cost'), __SCHEMA__._t(c, 'location'), o)
     on conflict do nothing
     returning item_id into iid;
     if iid is not null and __SCHEMA__._t(c, 'id') <> '' then item_map := item_map || jsonb_build_object(__SCHEMA__._t(c, 'id'), iid); end if;
@@ -1266,7 +1248,7 @@ begin
     for c, o in select e, ord from jsonb_array_elements(__SCHEMA__._a(j -> 'claims')) with ordinality x(e, ord) where jsonb_typeof(e) = 'object' loop
       insert into __SCHEMA__.claims (garage_id, branch_id, job_id, legacy_id, title, claim_no, insurance_company, source, payment_status, damage_level,
         cost_parts, cost_labor, cost_other, cost_other_note, quoted_price, discount, paid_amount, payment_due_at, paid_at, approved_at, notes,
-        parts, emcs, comments)
+        parts, emcs, comments, position)
       values (g, b, jid, nullif(__SCHEMA__._t(c, 'id'), ''), __SCHEMA__._t(c, 'title'), __SCHEMA__._t(c, 'claimNumber'), __SCHEMA__._t(c, 'insuranceCompany'),
         case when __SCHEMA__._t(c, 'source') = 'emcs' then 'emcs' else '' end,
         case when __SCHEMA__._t(c, 'paymentStatus') in ('priced','claimed','paid') then __SCHEMA__._t(c, 'paymentStatus') else 'priced' end,
@@ -1278,7 +1260,7 @@ begin
         c - array['id','title','claimNumber','insuranceCompany','source','paymentStatus','damageLevel','costParts','costLabor','costOther',
                   'costOtherNote','quotedPrice','discount','paidAmount','paymentDueAt','paidAt','approvedAt','notes','damages','extras',
                   'oldDamages','charges','album','lines','comments'],
-        __SCHEMA__._a(c -> 'comments'))
+        __SCHEMA__._a(c -> 'comments'), o)
       returning claim_id into clid;
       if __SCHEMA__._t(c, 'id') <> '' then claim_map := claim_map || jsonb_build_object(__SCHEMA__._t(c, 'id'), clid); end if;
       insert into __SCHEMA__.claim_lines (garage_id, branch_id, claim_id, legacy_id, kind, line_no, part_no, item, qty, full_price, quoted_grade,
@@ -1290,8 +1272,8 @@ begin
                __SCHEMA__._n(e, 'approved'), least(100, greatest(0, __SCHEMA__._n(e, 'discountPct'))), __SCHEMA__._t(e, 'supplier'),
                __SCHEMA__._t(e, 'round'), __SCHEMA__._t(e, 'status')
         from jsonb_array_elements(__SCHEMA__._a(c -> 'lines')) with ordinality x(e, ord) where jsonb_typeof(e) = 'object';
-      insert into __SCHEMA__.job_money_notes (garage_id, branch_id, job_id, claim_id, category, label, amount, collected_at, position)
-        select g, b, jid, clid, cat, __SCHEMA__._t(e, 'label'), __SCHEMA__._n(e, 'amount'), __SCHEMA__._t(e, 'collectedAt'), ord
+      insert into __SCHEMA__.job_money_notes (garage_id, branch_id, job_id, claim_id, legacy_id, category, label, amount, collected_at, position)
+        select g, b, jid, clid, nullif(__SCHEMA__._t(e, 'id'), ''), cat, __SCHEMA__._t(e, 'label'), __SCHEMA__._n(e, 'amount'), __SCHEMA__._t(e, 'collectedAt'), ord
         from (values ('charge', c -> 'charges'), ('extra', c -> 'extras'), ('old_damage', c -> 'oldDamages')) v(cat, arr),
              jsonb_array_elements(__SCHEMA__._a(v.arr)) with ordinality x(e, ord) where jsonb_typeof(e) = 'object';
       insert into __SCHEMA__.job_photos (garage_id, branch_id, job_id, album, claim_id, ref, position)
@@ -1328,19 +1310,19 @@ begin
       from (values ('part', j -> 'partLines'), ('cash', j -> 'cashLines')) v(l, arr),
            jsonb_array_elements(__SCHEMA__._a(v.arr)) with ordinality x(e, ord) where jsonb_typeof(e) = 'object';
 
-    insert into __SCHEMA__.job_qc_items (garage_id, branch_id, job_id, phase, label, result, note, position)
-      select g, b, jid, ph, __SCHEMA__._t(e, 'label'),
+    insert into __SCHEMA__.job_qc_items (garage_id, branch_id, job_id, legacy_id, phase, label, result, note, position)
+      select g, b, jid, nullif(__SCHEMA__._t(e, 'id'), ''), ph, __SCHEMA__._t(e, 'label'),
              case when __SCHEMA__._t(e, 'result') in ('pending','ok','fail') then __SCHEMA__._t(e, 'result') else 'pending' end,
              __SCHEMA__._t(e, 'note'), ord
       from (values ('repair', j -> 'qcItems'), ('pre', j -> 'preQcItems')) v(ph, arr),
            jsonb_array_elements(__SCHEMA__._a(v.arr)) with ordinality x(e, ord) where jsonb_typeof(e) = 'object';
 
-    insert into __SCHEMA__.job_installments (garage_id, branch_id, job_id, amount, due_at, paid_at, note, position)
-      select g, b, jid, __SCHEMA__._n(e, 'amount'), __SCHEMA__._t(e, 'dueAt'), __SCHEMA__._t(e, 'paidAt'), __SCHEMA__._t(e, 'note'), ord
+    insert into __SCHEMA__.job_installments (garage_id, branch_id, job_id, legacy_id, amount, due_at, paid_at, note, position)
+      select g, b, jid, nullif(__SCHEMA__._t(e, 'id'), ''), __SCHEMA__._n(e, 'amount'), __SCHEMA__._t(e, 'dueAt'), __SCHEMA__._t(e, 'paidAt'), __SCHEMA__._t(e, 'note'), ord
       from jsonb_array_elements(__SCHEMA__._a(j -> 'installments')) with ordinality x(e, ord) where jsonb_typeof(e) = 'object';
 
-    insert into __SCHEMA__.job_money_notes (garage_id, branch_id, job_id, category, label, amount, collected_at, position)
-      select g, b, jid, 'charge', __SCHEMA__._t(e, 'label'), __SCHEMA__._n(e, 'amount'), __SCHEMA__._t(e, 'collectedAt'), ord
+    insert into __SCHEMA__.job_money_notes (garage_id, branch_id, job_id, legacy_id, category, label, amount, collected_at, position)
+      select g, b, jid, nullif(__SCHEMA__._t(e, 'id'), ''), 'charge', __SCHEMA__._t(e, 'label'), __SCHEMA__._n(e, 'amount'), __SCHEMA__._t(e, 'collectedAt'), ord
       from jsonb_array_elements(__SCHEMA__._a(j -> 'charges')) with ordinality x(e, ord) where jsonb_typeof(e) = 'object';
 
     insert into __SCHEMA__.job_photos (garage_id, branch_id, job_id, album, ref, position)
@@ -1400,7 +1382,7 @@ begin
   end loop;
 
   -- การเคลื่อนไหวสต็อก
-  for c in select e from jsonb_array_elements(__SCHEMA__._a(shop -> 'stockMoves')) e where jsonb_typeof(e) = 'object' loop
+  for c in select e from jsonb_array_elements(__SCHEMA__._a(case when p_stock then shop -> 'stockMoves' end)) e where jsonb_typeof(e) = 'object' loop
     iid := (item_map ->> __SCHEMA__._t(c, 'itemId'))::uuid;
     if iid is null or __SCHEMA__._t(c, 'kind') not in ('in','out','adjust')
        or (__SCHEMA__._t(c, 'kind') <> 'adjust' and abs(__SCHEMA__._n(c, 'qty')) = 0)
@@ -1430,7 +1412,8 @@ begin
     select g, b, 'job', m[1], max(m[2]::int)
     from (select regexp_match(job_no, '^(.*?)([0-9]{1,9})$') m from __SCHEMA__.jobs where garage_id = g and job_no <> '') s
     where m is not null
-    group by m[1];
+    group by m[1]
+  on conflict (garage_id, branch_id, doc_type, prefix) do update set last_number = greatest(__SCHEMA__.job_counters.last_number, excluded.last_number);
 
   -- ไฟล์ข้างเคียง
   insert into __SCHEMA__.job_history (garage_id, legacy_id, branch_id, job_id, job_no, plate, action, actor, advisor, crew, created_by_name, changes, at)
@@ -1445,6 +1428,56 @@ begin
     from jsonb_array_elements(__SCHEMA__._a(p_side -> 'deviceSeats')) e
     where jsonb_typeof(e) = 'object' and __SCHEMA__._t(e, 'deviceId') <> ''
     on conflict do nothing;
+  return skipped;
+end $$;
+revoke all on function __SCHEMA__._import_into(uuid, uuid, jsonb, jsonb, boolean) from public;
+
+-- p_doc  = เนื้อหา garage.json ทั้งไฟล์ ({ v, ownerKey, shop, customers, jobs, blacklist, savedAt })
+-- p_slug = ชื่อย่อของอู่ใน .com (เช่น 'auprom')   p_owner_email = อีเมลเจ้าของ (ได้สิทธิ์ owner)
+-- p_side = ไฟล์ข้างเคียง (ไม่บังคับ): { "history": [HistoryEntry...], "deviceSeats": [...] }
+-- คืนค่า batch_id (ใช้กับ undo_import)  ถ้า ownerKey นี้ถูก import แล้วจะหยุด
+create or replace function __SCHEMA__.import_garage_json(p_doc jsonb, p_slug text, p_owner_email text default null, p_side jsonb default '{}'::jsonb)
+returns uuid language plpgsql security definer set search_path = pg_catalog, __SCHEMA__ as $$
+#variable_conflict use_column
+declare
+  shop jsonb := coalesce(p_doc -> 'shop', '{}'::jsonb);
+  owner_key text := __SCHEMA__._t(p_doc, 'ownerKey');
+  g uuid; b uuid; batch uuid; owner_uid uuid;
+  j jsonb; c jsonb; x jsonb; o bigint; o2 bigint;
+  jid uuid; cid uuid; vid uuid; clid uuid; did uuid; sid uuid; iid uuid;
+  claim_map jsonb; damage_map jsonb;
+  job_map jsonb := '{}'::jsonb; item_map jsonb := '{}'::jsonb;
+  st text; jt text; jno text; dup boolean; pk text; nm text;
+  role_list record;
+  dk text; dv jsonb; dno text;
+  skipped integer := 0;
+  counts jsonb;
+begin
+  perform set_config('__SCHEMA__.importing', 'on', true);
+  if jsonb_typeof(p_doc) is distinct from 'object' or jsonb_typeof(shop) is distinct from 'object' then
+    raise exception 'import: ข้อมูลไม่ใช่ garage.json (ต้องมี shop)';
+  end if;
+  if owner_key <> '' and exists (select 1 from __SCHEMA__.garages where legacy_owner_key = owner_key) then
+    raise exception 'import: ownerKey นี้ถูก import แล้ว ให้ undo_import ก่อน';
+  end if;
+
+  if coalesce(btrim(p_owner_email), '') <> '' then
+    insert into __SCHEMA__.app_users (email) values (lower(btrim(p_owner_email)))
+    on conflict (email) do update set email = excluded.email returning user_id into owner_uid;
+  end if;
+
+  insert into __SCHEMA__.garages (slug, name, phone, address, tax_id, owner_user_id, legacy_owner_key)
+  values (p_slug, coalesce(nullif(btrim(__SCHEMA__._t(shop, 'name')), ''), 'อู่พร้อม'), __SCHEMA__._t(shop, 'phone'),
+          __SCHEMA__._t(shop, 'address'), __SCHEMA__._t(shop -> 'docs', 'taxId'), owner_uid, nullif(owner_key, ''))
+  returning garage_id into g;
+  insert into __SCHEMA__.branches (garage_id, code, name, print_label, is_main)
+  values (g, 'HQ', coalesce(nullif(btrim(__SCHEMA__._t(shop -> 'docs', 'branch')), ''), 'สำนักงานใหญ่'), __SCHEMA__._t(shop -> 'docs', 'branch'), true)
+  returning branch_id into b;
+  if owner_uid is not null then
+    insert into __SCHEMA__.memberships (garage_id, user_id, role) values (g, owner_uid, 'owner');
+  end if;
+
+  skipped := __SCHEMA__._import_into(g, b, p_doc, p_side, true);
 
   select jsonb_object_agg(t, n) into counts from (
     select 'customers' t, count(*) n from __SCHEMA__.customers where garage_id = g union all
@@ -1777,6 +1810,300 @@ begin
   return;
 end $$;
 
+-- ───────── แอปใช้ฐานข้อมูลนี้โดยตรง: อ่าน/บันทึกทั้งอู่เป็นก้อนเดียวรูปแบบเดิมของแอป ─────────
+-- app_export_garage(): SECURITY INVOKER → RLS ตัดข้อมูลตามสิทธิ์ผู้เรียกเอง (ช่างเห็นเฉพาะใบงานตัวเอง ฯลฯ)
+-- app_save_garage(doc): SECURITY DEFINER → ตรวจสิทธิ์ในอู่ที่เลือก แล้วเขียนทับข้อมูลธุรกิจของอู่ด้วย _import_into
+--   job_id เดิมคงไว้ (ประวัติ/การเงิน/สต็อกยังผูกใบงานเดิม) ; ไม่มีสิทธิ์สต็อก → ไม่แตะสต็อก ; ไม่ใช่ admin → ไม่แตะตั้งค่าอู่
+create or replace function __SCHEMA__._iso(t timestamptz) returns text language sql immutable set search_path = pg_catalog as $$
+  select case when t is null then '' else to_char(t at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') end
+$$;
+
+create or replace function __SCHEMA__.app_export_garage(p_garage uuid default null) returns jsonb
+language plpgsql stable security invoker set search_path = pg_catalog, __SCHEMA__ as $$
+declare
+  g uuid := coalesce(p_garage, __SCHEMA__.active_garage_id());
+  gr record; shop jsonb; out jsonb;
+begin
+  if g is null then raise exception 'ยังไม่ได้เลือกอู่' using errcode = '42501'; end if;
+  select * into gr from __SCHEMA__.garages where garage_id = g;
+  if not found then raise exception 'ไม่พบอู่หรือไม่มีสิทธิ์' using errcode = '42501'; end if;
+
+  shop := jsonb_build_object(
+    'name', gr.name, 'phone', gr.phone, 'address', gr.address,
+    'owners',       coalesce((select jsonb_agg(display_name order by display_name) from __SCHEMA__.staff where garage_id = g and active and 'owner' = any (roles)), '[]'),
+    'managers',     coalesce((select jsonb_agg(display_name order by display_name) from __SCHEMA__.staff where garage_id = g and active and 'manager' = any (roles)), '[]'),
+    'creators',     coalesce((select jsonb_agg(display_name order by display_name) from __SCHEMA__.staff where garage_id = g and active and 'creator' = any (roles)), '[]'),
+    'accountants',  coalesce((select jsonb_agg(display_name order by display_name) from __SCHEMA__.staff where garage_id = g and active and 'accountant' = any (roles)), '[]'),
+    'advisors',     coalesce((select jsonb_agg(display_name order by display_name) from __SCHEMA__.staff where garage_id = g and active and 'advisor' = any (roles)), '[]'),
+    'qcInspectors', coalesce((select jsonb_agg(display_name order by display_name) from __SCHEMA__.staff where garage_id = g and active and 'qc_inspector' = any (roles)), '[]'),
+    'mechanics',    coalesce((select jsonb_agg(display_name order by display_name) from __SCHEMA__.staff where garage_id = g and active and 'mechanic' = any (roles)), '[]'),
+    'contractors',  coalesce((select jsonb_agg(display_name order by display_name) from __SCHEMA__.staff where garage_id = g and active and 'contractor' = any (roles)), '[]'),
+    'insurers', coalesce((select jsonb_agg(name order by position, name) from __SCHEMA__.insurers where garage_id = g and active), '[]'),
+    'brands',   coalesce((select jsonb_agg(name order by position, name) from __SCHEMA__.car_brands where garage_id = g), '[]'),
+    'parts',    coalesce((select jsonb_agg(name order by position, name) from __SCHEMA__.part_catalog where garage_id = g), '[]'));
+  shop := shop || coalesce((select jsonb_build_object('repairQc', to_jsonb(gs.repair_qc), 'preQc', to_jsonb(gs.pre_qc))
+                                  || case when gs.doc_settings <> '{}'::jsonb or coalesce(br.print_label, '') <> ''
+                                          then jsonb_build_object('docs', gs.doc_settings || case when coalesce(br.print_label, '') <> ''
+                                                                                             then jsonb_build_object('branch', br.print_label) else '{}'::jsonb end)
+                                          else '{}'::jsonb end
+                           from __SCHEMA__.garage_settings gs
+                           left join __SCHEMA__.branches br on br.garage_id = gs.garage_id and br.is_main
+                           where gs.garage_id = g), '{}'::jsonb);
+  shop := shop || coalesce((select jsonb_build_object('alertLeadDays', alert_lead_days, 'alertLeadMinutes', alert_lead_days, 'browserNotify', browser_notify,
+                                    'showQcBell', show_qc_bell, 'dismissedAlerts', to_jsonb(dismissed_alerts))
+                           from __SCHEMA__.notification_settings where garage_id = g and user_id is null limit 1), '{}'::jsonb);
+  -- สต็อก: RLS ซ่อนเองถ้าไม่มีสิทธิ์อ่าน (ได้ [] )
+  shop := shop || jsonb_build_object(
+    'stockItems', coalesce((select jsonb_agg(jsonb_build_object('id', coalesce(legacy_id, item_id::text), 'name', name, 'sku', sku, 'unit', unit,
+                              'qty', qty, 'minQty', min_qty, 'cost', cost, 'location', location) order by position, created_at, legacy_id, item_id)
+                            from __SCHEMA__.stock_items where garage_id = g), '[]'),
+    'stockMoves', coalesce((select jsonb_agg(jsonb_build_object('id', coalesce(m.legacy_id, m.move_id::text), 'itemId', coalesce(i.legacy_id, i.item_id::text),
+                              'kind', m.kind, 'qty', m.qty, 'unitCost', m.unit_cost,
+                              'jobId', coalesce(jb.legacy_id, m.job_id::text, nullif(m.legacy_job_id, ''), ''),
+                              'plate', m.plate, 'note', m.note, 'at', __SCHEMA__._iso(m.at)) order by m.at, m.legacy_id, m.move_id)
+                            from __SCHEMA__.stock_moves m
+                            join __SCHEMA__.stock_items i on i.garage_id = m.garage_id and i.item_id = m.item_id
+                            left join __SCHEMA__.jobs jb on jb.garage_id = m.garage_id and jb.job_id = m.job_id
+                            where m.garage_id = g), '[]'));
+
+  out := jsonb_build_object('v', 1, 'ownerKey', coalesce(gr.legacy_owner_key, 'garage:' || g::text), 'shop', shop, 'savedAt', __SCHEMA__._iso(gr.updated_at));
+  out := out || jsonb_build_object('customers', coalesce((select jsonb_agg(jsonb_build_object('id', coalesce(legacy_id, customer_id::text), 'name', name,
+      'phone', phone, 'lineId', line_id, 'email', email, 'address', address, 'taxId', tax_id, 'notes', notes, 'createdAt', __SCHEMA__._iso(created_at))
+      order by created_at, legacy_id, customer_id) from __SCHEMA__.customers where garage_id = g), '[]'));
+  out := out || jsonb_build_object('blacklist', coalesce((select jsonb_agg(jsonb_build_object('id', coalesce(legacy_id, entry_id::text), 'name', name,
+      'phone', phone, 'plate', plate, 'notes', notes, 'createdAt', __SCHEMA__._iso(created_at)) order by created_at, legacy_id, entry_id)
+      from __SCHEMA__.blacklist_entries where garage_id = g), '[]'));
+  out := out || jsonb_build_object('jobs', coalesce((select jsonb_agg(__SCHEMA__._export_job(jb) order by jb.created_at, jb.legacy_id, jb.job_id)
+      from __SCHEMA__.jobs jb where jb.garage_id = g), '[]'));
+  return out;
+end $$;
+
+create or replace function __SCHEMA__._export_claim(c __SCHEMA__.claims) returns jsonb
+language sql stable security invoker set search_path = pg_catalog, __SCHEMA__ as $$
+  select c.emcs || jsonb_build_object(
+      'id', coalesce(c.legacy_id, c.claim_id::text), 'title', c.title, 'claimNumber', c.claim_no, 'insuranceCompany', c.insurance_company,
+      'source', c.source, 'paymentStatus', c.payment_status, 'damageLevel', c.damage_level,
+      'costParts', c.cost_parts, 'costLabor', c.cost_labor, 'costOther', c.cost_other, 'costOtherNote', c.cost_other_note,
+      'quotedPrice', c.quoted_price, 'discount', c.discount, 'paidAmount', c.paid_amount,
+      'paymentDueAt', c.payment_due_at, 'paidAt', c.paid_at, 'approvedAt', c.approved_at, 'notes', c.notes,
+      'damages', c.parts, 'comments', c.comments,
+      'lines', coalesce((select jsonb_agg(jsonb_build_object('id', coalesce(l.legacy_id, l.line_id::text), 'kind', l.kind, 'no', l.line_no, 'partNo', l.part_no,
+                 'item', l.item, 'qty', l.qty, 'fullPrice', l.full_price, 'quotedGrade', l.quoted_grade, 'quoted', l.quoted, 'approvedGrade', l.approved_grade,
+                 'approved', l.approved, 'discountPct', l.discount_pct, 'supplier', l.supplier, 'round', l.round, 'status', l.status) order by l.line_no, l.line_id)
+               from __SCHEMA__.claim_lines l where l.garage_id = c.garage_id and l.claim_id = c.claim_id), '[]'),
+      'charges',    coalesce((select jsonb_agg(jsonb_build_object('id', coalesce(n.legacy_id, n.note_id::text), 'label', n.label, 'amount', n.amount, 'collectedAt', n.collected_at) order by n.position)
+                     from __SCHEMA__.job_money_notes n where n.garage_id = c.garage_id and n.claim_id = c.claim_id and n.category = 'charge'), '[]'),
+      'extras',     coalesce((select jsonb_agg(jsonb_build_object('id', coalesce(n.legacy_id, n.note_id::text), 'label', n.label, 'amount', n.amount, 'collectedAt', n.collected_at) order by n.position)
+                     from __SCHEMA__.job_money_notes n where n.garage_id = c.garage_id and n.claim_id = c.claim_id and n.category = 'extra'), '[]'),
+      'oldDamages', coalesce((select jsonb_agg(jsonb_build_object('id', coalesce(n.legacy_id, n.note_id::text), 'label', n.label, 'amount', n.amount, 'collectedAt', n.collected_at) order by n.position)
+                     from __SCHEMA__.job_money_notes n where n.garage_id = c.garage_id and n.claim_id = c.claim_id and n.category = 'old_damage'), '[]'),
+      'album', coalesce((select jsonb_agg(p.ref order by p.position) from __SCHEMA__.job_photos p
+                         where p.garage_id = c.garage_id and p.claim_id = c.claim_id and p.album = 'claim'), '[]'))
+$$;
+
+create or replace function __SCHEMA__._export_job(jb __SCHEMA__.jobs) returns jsonb
+language sql stable security invoker set search_path = pg_catalog, __SCHEMA__ as $$
+  select
+    jsonb_build_object(
+      'id', coalesce(jb.legacy_id, jb.job_id::text), 'jobNumber', jb.job_no, 'plate', jb.plate,
+      'brand', coalesce(v.brand, ''), 'model', coalesce(v.model, ''), 'year', coalesce(v.year, ''), 'color', coalesce(v.color, ''),
+      'mileage', jb.mileage, 'customerId', coalesce(cu.legacy_id, cu.customer_id::text, ''),
+      'jobType', jb.job_type, 'insuranceCompany', jb.insurance_company, 'claimNumber', jb.claim_number, 'status', jb.status,
+      'receivedAt', __SCHEMA__._iso(jb.received_at), 'appointmentAt', jb.appointment_at, 'promisedAt', jb.promised_at, 'deliveredAt', jb.delivered_at,
+      'advisor', jb.advisor_name, 'mechanic', jb.mechanic_name, 'notes', jb.notes,
+      'qcStatus', jb.qc_status, 'qcBy', jb.qc_by, 'qcAt', jb.qc_at, 'qcNotes', jb.qc_notes, 'qcEnteredAt', jb.qc_entered_at)
+    || jsonb_build_object(
+      'costParts', jb.cost_parts, 'costLabor', jb.cost_labor, 'costOther', jb.cost_other, 'costOtherNote', jb.cost_other_note,
+      'quotedPrice', jb.quoted_price, 'discount', jb.discount, 'paidAmount', jb.paid_amount, 'approvedAmount', jb.approved_amount,
+      'paidAt', jb.paid_at, 'approvedAt', jb.approved_at, 'moneyPayStatus', jb.money_pay_status, 'moneyNote', jb.money_note,
+      'createdAt', __SCHEMA__._iso(jb.created_at), 'updatedAt', __SCHEMA__._iso(jb.updated_at))
+    || case when coalesce(v.vin, '') <> '' then jsonb_build_object('vin', v.vin) else '{}'::jsonb end
+    || case when coalesce(v.variant, '') <> '' then jsonb_build_object('variant', v.variant) else '{}'::jsonb end
+    || case when jb.intake <> '{}'::jsonb then jsonb_build_object('intake', jb.intake) else '{}'::jsonb end
+    || case when jb.created_by is not null then jsonb_build_object('createdBy', jb.created_by) else '{}'::jsonb end
+    || case when jb.updated_by is not null then jsonb_build_object('updatedBy', jb.updated_by) else '{}'::jsonb end
+    || jb.extra
+    || jsonb_build_object(
+      'workLines', coalesce((select jsonb_agg(jsonb_build_object('id', coalesce(w.legacy_id, w.line_id::text), 'text', w.text) order by w.position)
+                             from __SCHEMA__.job_work_lines w where w.garage_id = jb.garage_id and w.job_id = jb.job_id), '[]'),
+      'damages', coalesce((select jsonb_agg(
+                             jsonb_build_object('id', coalesce(d.legacy_id, d.damage_id::text), 'area', d.area, 'areaCustom', d.area_custom,
+                               'description', d.description, 'supplyShop', d.supply_shop, 'supplyInsurance', d.supply_insurance, 'partCost', d.part_cost,
+                               'photos', coalesce((select jsonb_agg(p.ref order by p.position) from __SCHEMA__.job_photos p
+                                                   where p.garage_id = d.garage_id and p.damage_id = d.damage_id and p.album = 'damage'), '[]'))
+                             || case when d.severity is not null then jsonb_build_object('severity', d.severity) else '{}'::jsonb end
+                             || case when d.bill_kind <> '' then jsonb_build_object('billKind', d.bill_kind) else '{}'::jsonb end
+                             || case when d.claim_id is not null then jsonb_build_object('claimId',
+                                  (select coalesce(c.legacy_id, c.claim_id::text) from __SCHEMA__.claims c where c.garage_id = d.garage_id and c.claim_id = d.claim_id)) else '{}'::jsonb end
+                             order by d.position)
+                           from __SCHEMA__.job_damages d where d.garage_id = jb.garage_id and d.job_id = jb.job_id), '[]'),
+      'album',      coalesce((select jsonb_agg(p.ref order by p.position) from __SCHEMA__.job_photos p where p.garage_id = jb.garage_id and p.job_id = jb.job_id and p.album = 'intake'), '[]'),
+      'afterAlbum', coalesce((select jsonb_agg(p.ref order by p.position) from __SCHEMA__.job_photos p where p.garage_id = jb.garage_id and p.job_id = jb.job_id and p.album = 'after'), '[]'),
+      'partsAlbum', coalesce((select jsonb_agg(p.ref order by p.position) from __SCHEMA__.job_photos p where p.garage_id = jb.garage_id and p.job_id = jb.job_id and p.album = 'parts'), '[]'),
+      'claims', coalesce((select jsonb_agg(__SCHEMA__._export_claim(c) order by c.position, c.legacy_id, c.claim_id)
+                          from __SCHEMA__.claims c where c.garage_id = jb.garage_id and c.job_id = jb.job_id), '[]'),
+      'docs', coalesce((select jsonb_agg(jsonb_build_object('id', coalesce(dc.legacy_id, dc.document_id::text), 'kind', dc.kind, 'name', dc.name,
+                          'mime', dc.mime, 'dataUrl', dc.ref, 'createdAt', __SCHEMA__._iso(dc.created_at)) order by dc.created_at, dc.legacy_id, dc.document_id)
+                        from __SCHEMA__.job_documents dc where dc.garage_id = jb.garage_id and dc.job_id = jb.job_id), '[]'),
+      'qcItems', coalesce((select jsonb_agg(jsonb_build_object('id', coalesce(q.legacy_id, q.item_id::text), 'label', q.label, 'result', q.result, 'note', q.note) order by q.position)
+                           from __SCHEMA__.job_qc_items q where q.garage_id = jb.garage_id and q.job_id = jb.job_id and q.phase = 'repair'), '[]'),
+      'preQcItems', coalesce((select jsonb_agg(jsonb_build_object('id', coalesce(q.legacy_id, q.item_id::text), 'label', q.label, 'result', q.result, 'note', q.note) order by q.position)
+                           from __SCHEMA__.job_qc_items q where q.garage_id = jb.garage_id and q.job_id = jb.job_id and q.phase = 'pre'), '[]'),
+      'laborLines', coalesce((select jsonb_agg(jsonb_build_object('dept', l.dept, 'amount', l.amount, 'days', l.days, 'names', to_jsonb(l.names)) order by l.position)
+                           from __SCHEMA__.job_labor_lines l where l.garage_id = jb.garage_id and l.job_id = jb.job_id), '[]'),
+      'partLines', coalesce((select jsonb_agg(jsonb_build_object('id', coalesce(pl.legacy_id, ''), 'name', pl.name, 'approved', pl.approved, 'bought', pl.bought)
+                               || case when pl.kind <> '' then jsonb_build_object('kind', pl.kind) else '{}'::jsonb end order by pl.position)
+                           from __SCHEMA__.job_part_lines pl where pl.garage_id = jb.garage_id and pl.job_id = jb.job_id and pl.list = 'part'), '[]'),
+      'installments', coalesce((select jsonb_agg(jsonb_build_object('id', coalesce(i.legacy_id, i.installment_id::text), 'amount', i.amount, 'dueAt', i.due_at, 'paidAt', i.paid_at, 'note', i.note) order by i.position)
+                           from __SCHEMA__.job_installments i where i.garage_id = jb.garage_id and i.job_id = jb.job_id), '[]'),
+      'charges', coalesce((select jsonb_agg(jsonb_build_object('id', coalesce(n.legacy_id, n.note_id::text), 'label', n.label, 'amount', n.amount, 'collectedAt', n.collected_at) order by n.position)
+                           from __SCHEMA__.job_money_notes n where n.garage_id = jb.garage_id and n.job_id = jb.job_id and n.claim_id is null and n.category = 'charge'), '[]'))
+    || coalesce((select jsonb_build_object('cashLines', jsonb_agg(jsonb_build_object('id', coalesce(pl.legacy_id, ''), 'name', pl.name, 'approved', pl.approved, 'bought', pl.bought)
+                               || case when pl.kind <> '' then jsonb_build_object('kind', pl.kind) else '{}'::jsonb end order by pl.position))
+                 from __SCHEMA__.job_part_lines pl where pl.garage_id = jb.garage_id and pl.job_id = jb.job_id and pl.list = 'cash' having count(*) > 0), '{}'::jsonb)
+    -- เอกสารพิมพ์: ใบแจ้งหนี้ / ใบเสนอราคา (ใบรับรถ-ใบ Job อยู่ใน intake แล้ว)
+    || coalesce((select jsonb_strip_nulls(jsonb_build_object(
+                   'invoiceDocs', jsonb_object_agg(pd.doc_key, pd.data - 'duplicateDocNo') filter (where pd.doc_type = 'invoice' and pd.data - 'title' <> '{}'::jsonb),
+                   'invoiceSkip', jsonb_agg(pd.doc_key) filter (where pd.doc_type = 'invoice' and pd.hidden),
+                   'extraInvoices', jsonb_agg(jsonb_build_object('id', substr(pd.doc_key, 7), 'title', pd.title) order by pd.created_at, pd.print_doc_id) filter (where pd.doc_type = 'invoice' and pd.doc_key like 'extra:%'),
+                   'quote', (array_agg(pd.data - 'duplicateDocNo') filter (where pd.doc_type = 'quote' and pd.doc_key = 'main' and pd.data <> '{}'::jsonb))[1],
+                   'quoteHidden', bool_or(pd.hidden) filter (where pd.doc_type = 'quote' and pd.doc_key = 'main' and pd.hidden),
+                   'extraQuotes', jsonb_agg(jsonb_build_object('id', pd.doc_key, 'title', pd.title) order by pd.created_at, pd.print_doc_id) filter (where pd.doc_type = 'quote' and pd.doc_key <> 'main'),
+                   'quotes', jsonb_object_agg(pd.doc_key, pd.data - 'duplicateDocNo') filter (where pd.doc_type = 'quote' and pd.doc_key <> 'main' and pd.data - 'title' <> '{}'::jsonb)))
+                 from __SCHEMA__.job_print_docs pd where pd.garage_id = jb.garage_id and pd.job_id = jb.job_id), '{}'::jsonb)
+  from (select 1) one
+  left join __SCHEMA__.vehicles v on v.garage_id = jb.garage_id and v.vehicle_id = jb.vehicle_id
+  left join __SCHEMA__.customers cu on cu.garage_id = jb.garage_id and cu.customer_id = jb.customer_id
+$$;
+
+-- บันทึกทั้งอู่จากแอป (อู่ที่เลือกอยู่) คืน savedAt ใหม่
+create or replace function __SCHEMA__.app_save_garage(p_doc jsonb, p_expected_saved_at text default null) returns text
+language plpgsql security definer set search_path = pg_catalog, __SCHEMA__ as $$
+#variable_conflict use_column
+declare
+  g uuid := __SCHEMA__.active_garage_id();
+  b uuid;
+  can_stock boolean; can_admin boolean;
+  shop jsonb;
+  t text; n int; pass int;
+  stamp timestamptz;
+  tables text[] := array['job_print_docs','job_documents','job_photos','job_money_notes','job_installments','job_qc_items','job_part_lines',
+                         'job_labor_lines','job_damages','claim_lines','claims','job_work_lines','job_assignments','jobs','vehicles','customers',
+                         'blacklist_entries','insurers','car_brands','part_catalog'];
+begin
+  if g is null then raise exception 'ยังไม่ได้เลือกอู่' using errcode = '42501'; end if;
+  select branch_id into b from __SCHEMA__.branches where garage_id = g and is_main;
+  -- ต้องเป็นบทบาทที่เห็นใบงานทั้งอู่ (ช่าง/ผู้รับเหมาเห็นเฉพาะงานตัวเอง ถ้าบันทึกทั้งก้อนจะลบงานอื่น จึงห้าม ; viewer อ่านอย่างเดียว)
+  if b is null or not __SCHEMA__.has_access(g, b, '{owner,manager,creator,accountant,advisor,qc_inspector}'::text[]) then
+    raise exception 'ไม่มีสิทธิ์บันทึกข้อมูลอู่นี้' using errcode = '42501';
+  end if;
+  if jsonb_typeof(p_doc) is distinct from 'object' or jsonb_typeof(p_doc -> 'shop') is distinct from 'object' then
+    raise exception 'ข้อมูลไม่ถูกต้อง (ต้องมี shop)';
+  end if;
+  select updated_at into stamp from __SCHEMA__.garages where garage_id = g for update;
+  if coalesce(p_expected_saved_at, '') <> '' and p_expected_saved_at <> __SCHEMA__._iso(stamp) then
+    raise exception 'ข้อมูลถูกแก้จากอีกเครื่องแล้ว โหลดใหม่ก่อนบันทึก' using errcode = '40001';
+  end if;
+  can_stock := __SCHEMA__.has_access(g, b, '{owner,manager,advisor}'::text[]);
+  can_admin := __SCHEMA__.has_access(g, b, '{owner,manager,creator}'::text[]);
+  if not can_admin then
+    -- ไม่ใช่ admin: ตั้งค่าอู่ / รายชื่อพนักงาน / รายการอ้างอิง คงค่าเดิม
+    p_doc := jsonb_set(p_doc, '{shop}', __SCHEMA__.app_export_garage(g) -> 'shop');
+  end if;
+  shop := p_doc -> 'shop';
+
+  perform set_config('__SCHEMA__.importing', 'on', true);
+  create temp table if not exists _save_jobmap (legacy_id text primary key, job_id uuid) on commit drop;
+  create temp table if not exists _save_pay on commit drop as select * from __SCHEMA__.payments with no data;
+  truncate _save_jobmap, _save_pay;
+  insert into _save_jobmap select legacy_id, job_id from __SCHEMA__.jobs where garage_id = g and legacy_id is not null on conflict do nothing;
+  insert into _save_pay select * from __SCHEMA__.payments where garage_id = g;
+  delete from __SCHEMA__.payments where garage_id = g;
+  create temp table if not exists _save_links (kind text, pk uuid, job_id uuid) on commit drop;
+  truncate _save_links;
+  insert into _save_links select 'history', entry_id, job_id from __SCHEMA__.job_history where garage_id = g and job_id is not null;
+  insert into _save_links select 'move', move_id, job_id from __SCHEMA__.stock_moves where garage_id = g and job_id is not null;
+
+  if can_stock then tables := tables || array['stock_moves','stock_items']; end if;
+  delete from __SCHEMA__.garage_settings where garage_id = g;
+  delete from __SCHEMA__.notification_settings where garage_id = g and user_id is null;
+  for pass in 1..4 loop
+    n := 0;
+    foreach t in array tables loop
+      begin
+        execute format('delete from __SCHEMA__.%I where garage_id = $1', t) using g;
+      exception when foreign_key_violation then n := n + 1;
+      end;
+    end loop;
+    exit when n = 0;
+  end loop;
+  if n > 0 then raise exception 'app_save_garage: ลบข้อมูลเดิมไม่หมด'; end if;
+  update __SCHEMA__.staff set roles = '{}' where garage_id = g and roles <> '{}';
+  if can_admin then
+    update __SCHEMA__.garages set name = coalesce(nullif(btrim(__SCHEMA__._t(shop, 'name')), ''), name), phone = __SCHEMA__._t(shop, 'phone'),
+           address = __SCHEMA__._t(shop, 'address'), tax_id = __SCHEMA__._t(shop -> 'docs', 'taxId')
+     where garage_id = g;
+    update __SCHEMA__.branches set print_label = __SCHEMA__._t(shop -> 'docs', 'branch') where garage_id = g and branch_id = b;
+  end if;
+
+  perform __SCHEMA__._import_into(g, b, p_doc, '{}'::jsonb, can_stock);
+
+  -- คืน job_id เดิม (FK ลูกทั้งหมด on update cascade) แล้วผูกประวัติ/สต็อก/การเงินกลับ
+  update __SCHEMA__.stock_moves set job_id = null where garage_id = g and job_id is not null;
+  update __SCHEMA__.jobs j set job_id = m.job_id from _save_jobmap m
+   where j.garage_id = g and j.legacy_id = m.legacy_id and j.job_id <> m.job_id
+     and not exists (select 1 from __SCHEMA__.jobs x where x.garage_id = g and x.job_id = m.job_id);
+  update __SCHEMA__.job_history h set job_id = l.job_id from _save_links l
+   where l.kind = 'history' and h.garage_id = g and h.entry_id = l.pk
+     and exists (select 1 from __SCHEMA__.jobs x where x.garage_id = g and x.job_id = l.job_id);
+  update __SCHEMA__.stock_moves s set job_id = l.job_id from _save_links l
+   where l.kind = 'move' and s.garage_id = g and s.move_id = l.pk and s.job_id is null
+     and exists (select 1 from __SCHEMA__.jobs x where x.garage_id = g and x.job_id = l.job_id);
+  update __SCHEMA__.stock_moves s set job_id = x.job_id from __SCHEMA__.jobs x
+   where s.garage_id = g and s.job_id is null and s.legacy_job_id <> '' and x.garage_id = g and x.legacy_id = s.legacy_job_id;
+  if exists (select 1 from _save_pay p where p.job_id is not null
+             and not exists (select 1 from __SCHEMA__.jobs x where x.garage_id = g and x.job_id = p.job_id and x.branch_id = p.branch_id)) then
+    raise exception 'ใบงานที่มีการรับเงินแล้วลบไม่ได้' using errcode = '23503';
+  end if;
+  update _save_pay p set claim_id = null where p.claim_id is not null
+   and not exists (select 1 from __SCHEMA__.claims c where c.garage_id = g and c.claim_id = p.claim_id);
+  insert into __SCHEMA__.payments select * from _save_pay;
+
+  update __SCHEMA__.garages set updated_at = clock_timestamp() where garage_id = g returning updated_at into stamp;
+  perform set_config('__SCHEMA__.importing', '', true);
+  return __SCHEMA__._iso(stamp);
+end $$;
+
+-- เจ้าของอู่เพิ่ม/แก้สิทธิ์พนักงานด้วยอีเมล (อู่ที่เลือกอยู่) — ตั้งเจ้าของเพิ่มไม่ได้ (ผู้ดูแลแพลตฟอร์มทำ)
+create or replace function __SCHEMA__.app_set_member(p_email text, p_role text, p_branch uuid default null, p_active boolean default true)
+returns uuid language plpgsql security definer set search_path = pg_catalog, __SCHEMA__ as $$
+declare g uuid := __SCHEMA__.active_garage_id(); uid uuid; e text := lower(btrim(coalesce(p_email, ''))); mid uuid;
+begin
+  if g is null then raise exception 'ยังไม่ได้เลือกอู่' using errcode = '42501'; end if;
+  if not __SCHEMA__.has_access(g, null, '{owner}'::text[]) then
+    raise exception 'เฉพาะเจ้าของอู่เท่านั้นที่จัดการพนักงานได้' using errcode = '42501';
+  end if;
+  if e !~ '^[^@\s]+@[^@\s]+\.[^@\s]+$' then raise exception 'อีเมลไม่ถูกต้อง'; end if;
+  if p_role = 'owner' or p_role not in ('manager','creator','accountant','advisor','qc_inspector','mechanic','contractor','viewer') then
+    raise exception 'บทบาทไม่ถูกต้อง (ตั้งเจ้าของเพิ่มต้องให้ผู้ดูแลระบบทำ)';
+  end if;
+  if p_branch is not null and not exists (select 1 from __SCHEMA__.branches where garage_id = g and branch_id = p_branch) then
+    raise exception 'ไม่พบสาขา';
+  end if;
+  insert into __SCHEMA__.app_users (email) values (e) on conflict (email) do update set email = excluded.email returning user_id into uid;
+  if exists (select 1 from __SCHEMA__.memberships where garage_id = g and user_id = uid and role = 'owner') then
+    raise exception 'บัญชีนี้เป็นเจ้าของอู่ แก้สิทธิ์ที่นี่ไม่ได้';
+  end if;
+  select membership_id into mid from __SCHEMA__.memberships where garage_id = g and user_id = uid limit 1;
+  if mid is null then
+    insert into __SCHEMA__.memberships (garage_id, user_id, role, branch_id, active, invited_by)
+    values (g, uid, p_role, p_branch, p_active, __SCHEMA__.current_user_id()) returning membership_id into mid;
+  else
+    update __SCHEMA__.memberships set role = p_role, branch_id = p_branch, active = p_active where garage_id = g and membership_id = mid;
+  end if;
+  return mid;
+end $$;
+
 -- ───────── สิทธิ์ระดับ role ─────────
 revoke all on schema __SCHEMA__ from public, anon;
 revoke all on all tables in schema __SCHEMA__ from public, anon, authenticated;
@@ -1793,7 +2120,9 @@ grant execute on function __SCHEMA__.current_user_id(), __SCHEMA__.active_garage
   __SCHEMA__.has_job_read(uuid, uuid, uuid), __SCHEMA__.is_member(uuid), __SCHEMA__.shares_garage(uuid),
   __SCHEMA__.next_doc_no(uuid, uuid, text, text, integer), __SCHEMA__.is_platform_admin(),
   __SCHEMA__.create_garage(text, text, text, text, text), __SCHEMA__.platform_list_garages(),
-  __SCHEMA__.platform_set_garage_status(uuid, text) to authenticated, service_role;
+  __SCHEMA__.platform_set_garage_status(uuid, text), __SCHEMA__._iso(timestamptz), __SCHEMA__.app_export_garage(uuid),
+  __SCHEMA__._export_job(__SCHEMA__.jobs), __SCHEMA__._export_claim(__SCHEMA__.claims), __SCHEMA__.app_save_garage(jsonb, text),
+  __SCHEMA__.app_set_member(text, text, uuid, boolean) to authenticated, service_role;
 grant execute on function __SCHEMA__.ensure_app_user(uuid, text, text), __SCHEMA__.import_garage_json(jsonb, text, text, jsonb),
   __SCHEMA__.undo_import(uuid), __SCHEMA__.reconcile_garage_json(jsonb, uuid, jsonb, boolean),
   __SCHEMA__.grant_platform_admin(text, text), __SCHEMA__.revoke_platform_admin(text) to service_role;

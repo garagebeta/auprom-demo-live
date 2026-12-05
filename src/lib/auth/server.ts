@@ -257,6 +257,16 @@ export const auth = betterAuth({
         },
       },
     },
+    // DEMO lock: ทุกวิธีเข้าสู่ระบบต้องเป็นอีเมลที่อนุญาต (DEMO_ALLOWED_EMAILS) เมื่อเว็บล็อก
+    session: {
+      create: {
+        before: async (session) => {
+          const { assertSignInAllowed } = await import("@/lib/signup-gate.server");
+          await assertSignInAllowed(session.userId);
+          return { data: session };
+        },
+      },
+    },
   },
 
   // `__Host-` prefixed cookies: the browser REFUSES any same-named cookie that

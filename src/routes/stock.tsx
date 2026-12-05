@@ -39,7 +39,7 @@ function StockPage() {
       <div className="stock-page grid gap-4">
         <Card className="grid gap-2 p-6" data-testid="stock-blocked">
           <h1 className="font-display text-2xl font-semibold">ไม่มีสิทธิ์ใช้สต็อก</h1>
-          <p className="text-sm text-muted">สต็อกอะไหล่ดูและแก้ได้เฉพาะเจ้าของ ผู้จัดการ และเสมียนเท่านั้น</p>
+          <p className="text-sm text-muted">สต็อกอะไหล่ ช่างและผู้รับเหมาเข้าไม่ได้ (แก้ได้เฉพาะเจ้าของ ผู้จัดการ และเสมียน)</p>
         </Card>
       </div>
     );

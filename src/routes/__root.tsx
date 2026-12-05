@@ -17,6 +17,8 @@ export const Route = createRootRoute({
       { name: "viewport", content: "width=device-width, initial-scale=1" },
       { title: APP_NAME },
       { name: "theme-color", content: "#243038" },
+      // เว็บสาธิต: ห้ามเครื่องมือค้นหาเก็บ
+      { name: "robots", content: "noindex, nofollow, noarchive" },
       {
         name: "description",
         content: "ระบบรับรถ ติดตามงานซ่อม ส่งรถ และรายงานกำไรสำหรับอู่ซ่อมรถยนต์",

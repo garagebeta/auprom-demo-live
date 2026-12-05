@@ -42,6 +42,7 @@ const globalRef = globalThis as typeof globalThis & {
   __pgSqlPromise__?: Promise<Sql>;
   __pgliteInstance__?: Promise<import("@electric-sql/pglite").PGlite>;
   __pgliteMigrateChain__?: Promise<void>;
+  __pgPool__?: import("pg").Pool;
 };
 
 /**
@@ -87,7 +88,9 @@ function createNeonSql(): Promise<Sql> {
     types.setTypeParser(OID_INT8, Number);
     types.setTypeParser(OID_DATE, identity);
     types.setTypeParser(OID_INTERVAL, identity);
-    const pool = new Pool({ connectionString: databaseUrl });
+    const pool = new Pool({ connectionString: databaseUrl, max: Number(process.env.PG_POOL_MAX) || 5 });
+    pool.on("error", (err) => console.error("[db] idle client error", err.message));
+    globalRef.__pgPool__ = pool;
     return toSql(async <T>(text: string, params: unknown[]) => {
       const res = await pool.query(text, params);
       return res.rows as T[];
@@ -265,4 +268,36 @@ if (typeof window === "undefined" && dbSource === "pglite") {
     console.error("[db] PGLite bootstrap failed:", err);
     throw err;
   });
+}
+
+/**
+ * Run `fn` inside ONE transaction on ONE connection (BEGIN … COMMIT, ROLLBACK on throw).
+ * Needed when statements share transaction-local settings (set_config(..., true) / SET LOCAL ROLE),
+ * e.g. the multi-tenant schema's RLS identity. Works on both backends.
+ */
+export async function withTransaction<T>(
+  fn: (query: <R = Record<string, unknown>>(text: string, params?: unknown[]) => Promise<R[]>) => Promise<T>,
+): Promise<T> {
+  await getSql();
+  if (dbSource === "pglite") {
+    const pg = await globalRef.__pgliteInstance__;
+    if (!pg) throw new Error("PGLite instance failed to initialize");
+    return pg.transaction(async (tx) =>
+      fn(async <R>(text: string, params: unknown[] = []) => (await tx.query<R>(text, params)).rows),
+    ) as Promise<T>;
+  }
+  const pool = globalRef.__pgPool__;
+  if (!pool) throw new Error("database pool not ready");
+  const client = await pool.connect();
+  try {
+    await client.query("begin");
+    const out = await fn(async <R>(text: string, params: unknown[] = []) => (await client.query(text, params)).rows as R[]);
+    await client.query("commit");
+    return out;
+  } catch (err) {
+    await client.query("rollback").catch(() => undefined);
+    throw err;
+  } finally {
+    client.release();
+  }
 }

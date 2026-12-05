@@ -200,7 +200,7 @@ const dirOf = (role: Role): TenantDirectory => ({
   garages: [{ garageId: GA, slug: "a", name: "อู่ ก", status: "active" }],
 });
 
-test("stock: only owner, manager and advisor (clerk) read+write; viewer reads only; everyone else has no access", () => {
+test("stock: owner, manager and advisor (clerk) read+write; viewer, creator, accountant, QC read only; mechanics/contractors nothing", () => {
   const expected: Record<string, [boolean, boolean]> = {
     owner: [true, true],
     manager: [true, true],
@@ -208,9 +208,9 @@ test("stock: only owner, manager and advisor (clerk) read+write; viewer reads on
     viewer: [true, false],
     mechanic: [false, false],
     contractor: [false, false],
-    creator: [false, false],
-    accountant: [false, false],
-    qc_inspector: [false, false],
+    creator: [true, false],
+    accountant: [true, false],
+    qc_inspector: [true, false],
   };
   for (const [role, [r, w]] of Object.entries(expected)) {
     const a = stockAccess(dirOf(role as never), GA);
@@ -245,6 +245,8 @@ test("stock: redaction removes items and moves for a mechanic; keeps them for st
   assert.equal(none.name, "x");
   assert.equal(redactStock(shop, stockAccess(dirOf("advisor"), GA)), shop);
   assert.equal(redactStock(shop, stockAccess(dirOf("viewer"), GA)), shop);
+  for (const role of ["creator", "accountant", "qc_inspector"] as const) assert.equal(redactStock(shop, stockAccess(dirOf(role), GA)), shop, role);
+  assert.deepEqual(redactStock(shop, stockAccess(dirOf("contractor"), GA)).stockItems, []);
 });
 
 test("stock: a writer without stock rights (e.g. accountant) can never change or wipe the stored stock", () => {
@@ -272,7 +274,7 @@ test("stock: a writer without stock rights (e.g. accountant) can never change or
 
 test("stock: ROLE_GROUPS stock groups match the database role lists", () => {
   assert.deepEqual([...ROLE_GROUPS.stock], ["owner", "manager", "advisor"]);
-  assert.deepEqual([...ROLE_GROUPS.stock_read], ["owner", "manager", "advisor", "viewer"]);
+  assert.deepEqual([...ROLE_GROUPS.stock_read], ["owner", "manager", "advisor", "viewer", "creator", "accountant", "qc_inspector"]);
 });
 
 // ───────── ผู้ดูแลแพลตฟอร์ม: เฉพาะเจ้าของระบบและพีทสร้างอู่ได้ ─────────

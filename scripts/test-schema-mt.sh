@@ -63,6 +63,11 @@ for f in migrations rollbacks; do
     then ok "prod=$sch: $f"; else bad "prod!=$sch: $f" "ต่างกันเกินชื่อ schema"; fi
   done
 done
+for f in migrations rollbacks; do
+  if diff <(sed -e "s/auprom_mt_demo/auprom_mt/g" -e "s/auprom_demo_rls/authenticated/g" "$root/supabase/$f/20261205090000_auprom_mt_demo.sql") "$root/supabase/$f/20261205090000_auprom_mt.sql" >/dev/null
+  then ok "prod=demo: $f ต่างกันแค่ชื่อ schema และ role RLS (auprom_demo_rls)"; else bad "prod!=demo: $f" "ต่างกันเกินชื่อ schema/role"; fi
+done
+expect_str "demo ไม่ให้สิทธิ์ role authenticated ของ Supabase เลย (ไม่เปิดผ่าน Data API)" "$(grep -c -w authenticated "$root/supabase/migrations/20261205090000_auprom_mt_demo.sql")" "0"
 refs="$(sed 's/--.*$//' "$mig/20261205090000_auprom_mt_dev.sql" | grep -n -i -E 'auprom_dev\.|auprom\.[a-z]|public\.|storage\.|auth\.' || true)"
 if [ -z "$refs" ]; then ok "migration ไม่อ้าง schema อื่น (auprom, auprom_dev, public, storage, auth)"; else bad "ไม่อ้าง schema อื่น" "$(head -3 <<<"$refs")"; fi
 
@@ -271,16 +276,22 @@ expect_eq "ช่างเห็นเคลม/รายการเคลม�
 expect_eq "ช่างไม่เห็นรายการลูกของงานอื่น" "$(as_sql $MECH $GA "select count(*) from $S.job_installments")" "0"
 expect_eq "ช่างแก้ใบงานไม่ได้ (0 แถว)" "$(as_sql $MECH $GA "with u as (update $S.jobs set notes='x' returning 1) select count(*) from u")" "0"
 expect_eq "ช่างไม่เห็นเงิน" "$(as_sql $MECH $GA "select count(*) from $S.payments")" "0"
-echo "== 5b) สต็อก: ช่าง/ผู้รับเหมา/บัญชี/QC/creator ห้ามแตะทั้งอ่านและเขียน (owner, manager, advisor เท่านั้น; viewer อ่านได้อย่างเดียว)"
+echo "== 5b) สต็อก: ช่าง/ผู้รับเหมาห้ามแตะทั้งอ่านและเขียน ; owner/manager/advisor อ่านเขียน ; viewer/creator/บัญชี/QC อ่านอย่างเดียว"
 STOCK_ITEMS="$(val "select count(*) from $S.stock_items where garage_id='$GA'")"; STOCK_MOVES="$(val "select count(*) from $S.stock_moves where garage_id='$GA'")"
 expect_eq "(ฐานข้อมูลมีสต็อกจริงให้ลอง: รายการ>0 การเคลื่อนไหว>0)" "select ($STOCK_ITEMS > 0 and $STOCK_MOVES > 0)" "t"
 expect_eq "เจ้าของอ่านสต็อกได้ครบ" "$(as_sql $OA $GA "select (select count(*) from $S.stock_items)||'/'||(select count(*) from $S.stock_moves)")" "$STOCK_ITEMS/$STOCK_MOVES"
 expect_eq "เสมียน (advisor) อ่านสต็อกได้ครบ" "$(as_sql $ADV $GA "select (select count(*) from $S.stock_items)||'/'||(select count(*) from $S.stock_moves)")" "$STOCK_ITEMS/$STOCK_MOVES"
 expect_eq "viewer อ่านสต็อกได้ (อ่านอย่างเดียว)" "$(as_sql $VIEW $GA "select (select count(*) from $S.stock_items)||'/'||(select count(*) from $S.stock_moves)")" "$STOCK_ITEMS/$STOCK_MOVES"
+for who in ACC QCI CRE; do
+  case $who in ACC) u=$ACC; n="บัญชี";; QCI) u=$QCI; n="ตรวจ QC";; CRE) u=$CRE; n="creator";; esac
+  expect_eq "$n อ่านสต็อกได้ครบ (อ่านอย่างเดียว)" "$(as_sql $u $GA "select (select count(*) from $S.stock_items)||'/'||(select count(*) from $S.stock_moves)")" "$STOCK_ITEMS/$STOCK_MOVES"
+done
 for who in MECH CON ACC QCI CRE; do
   case $who in MECH) u=$MECH; n="ช่าง";; CON) u=$CON; n="ผู้รับเหมา";; ACC) u=$ACC; n="บัญชี";; QCI) u=$QCI; n="ตรวจ QC";; CRE) u=$CRE; n="creator";; esac
+  if [ "$who" = MECH ] || [ "$who" = CON ]; then
   expect_eq "$n อ่านรายการสต็อกไม่ได้ (0 แถว)" "$(as_sql $u $GA "select count(*) from $S.stock_items")" "0"
   expect_eq "$n อ่านการเคลื่อนไหว/ตัดสต็อกไม่ได้ (0 แถว)" "$(as_sql $u $GA "select count(*) from $S.stock_moves")" "0"
+  fi
   expect_fail "$n เพิ่มรายการสต็อกไม่ได้" "$(as_sql $u $GA "insert into $S.stock_items (garage_id, branch_id, name) values ('$GA', '$HA', 'แอบเพิ่ม')")" "row-level security"
   expect_fail "$n ตัดสต็อก/รับเข้าไม่ได้" "$(as_sql $u $GA "insert into $S.stock_moves (garage_id, branch_id, item_id, kind, qty) values ('$GA', '$HA', '$IA', 'out', 1)")" "row-level security"
   expect_eq "$n แก้สต็อกไม่ได้ (0 แถว)" "$(as_sql $u $GA "with u as (update $S.stock_items set qty=0 returning 1) select count(*) from u")" "0"
@@ -458,6 +469,75 @@ expect_eq "ล้มแล้วไม่มีอะไรค้าง (ไม�
 node "$root/scripts/mt-migrate-sql.mjs" --doc "$tmp/dup-doc.json" --slug shaped-dup --mode import --accept-skips yes >"$tmp/dup-import2.sql"
 file_ok "ยอมรับการข้ามอย่างชัดเจน (--accept-skips yes) จึงผ่าน" "$tmp/dup-import2.sql"
 expect_eq "…และอู่นั้นมีใบงาน 80 (ใบซ้ำถูกข้าม)" "select count(*) from $S.jobs j join $S.garages g using (garage_id) where g.slug='shaped-dup'" "80"
+# ── 10) แอปใช้ฐานข้อมูลโดยตรง: app_export_garage / app_save_garage ──
+echo "== 10) แอปอ่าน/บันทึกทั้งอู่ผ่านฐานข้อมูล (export ↔ save ไปกลับไม่เพี้ยน)"
+SOWN="$(val "select gen_random_uuid()")"
+q -c "update $S.app_users set auth_user_id='$SOWN' where email='shaped-owner@example.test'" >/dev/null
+# asf <sub> <garage> <sql-with-:'d'> <doc-file> — รันในฐานะผู้ใช้ พร้อมตัวแปร d = เนื้อหาไฟล์
+asf() { q -tA <<<"\\set d \`cat $4\`
+$(as_sql "$1" "$2" "$3")" 2>&1; }
+q -tA -c "select $S.app_export_garage('$SG')" > "$tmp/exp0.json"
+expect_str "export (ฝั่งระบบ) อ่านกลับเป็น JSON ได้ มีใบงาน 80" "$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).jobs.length)' "$tmp/exp0.json")" "80"
+expect_str "reconcile(ไฟล์ต้นฉบับ) ยังตรงทุกข้อ ก่อนบันทึก" "$(ACCEPT=false recf "$tmp/sh-doc.json" "$SG" "$tmp/sh-side.json" | tr '\n' ';')" ""
+q -tA -c "$(as_sql "$SOWN" "$SG" "select $S.app_export_garage()")" | tail -1 > "$tmp/exp1.json"
+expect_str "เจ้าของ export ผ่าน RLS ได้ข้อมูลเท่ากับฝั่งระบบ" "$(md5sum < "$tmp/exp1.json" | cut -c1-12)" "$(md5sum < "$tmp/exp0.json" | cut -c1-12)"
+expect_str "export → ตรวจด้วย reconcile (export คือภาพเดียวกับข้อมูลต้นฉบับ): ตรงทุกข้อ" "$(ACCEPT=false recf "$tmp/exp1.json" "$SG" "$tmp/sh-side.json" | tr '\n' ';')" ""
+JIDS0="$(val "select md5(string_agg(legacy_id||'='||job_id, ',' order by legacy_id)) from $S.jobs where garage_id='$SG'")"
+q -c "insert into $S.payments (garage_id, branch_id, job_id, amount) select garage_id, branch_id, job_id, 123 from $S.jobs where garage_id='$SG' order by legacy_id limit 1" >/dev/null
+LINKED0="$(val "select count(*) from $S.stock_moves where garage_id='$SG' and job_id is not null")"
+out="$(asf "$SOWN" "$SG" "select $S.app_save_garage(:'d'::jsonb)" "$tmp/exp1.json" | tail -1)"
+[[ "$out" =~ ^20[0-9]{2}-.*Z$ ]] && ok "เจ้าของบันทึกทั้งอู่ได้ (คืน savedAt ใหม่)" || bad "app_save_garage" "$out"
+expect_eq "job_id เดิมคงอยู่ทุกใบ" "select md5(string_agg(legacy_id||'='||job_id, ',' order by legacy_id)) from $S.jobs where garage_id='$SG'" "$JIDS0"
+expect_eq "การรับเงินยังอยู่และผูกใบงานเดิม" "select count(*) from $S.payments p join $S.jobs j using (garage_id, job_id) where p.garage_id='$SG' and p.amount=123" "1"
+q -c "delete from $S.payments where garage_id='$SG' and amount=123" >/dev/null
+expect_str "หลังบันทึก: reconcile ไฟล์ต้นฉบับยังตรงทุกข้อ (ไม่มีข้อมูลหาย/เพี้ยน)" "$(ACCEPT=false recf "$tmp/sh-doc.json" "$SG" "$tmp/sh-side.json" | tr '\n' ';')" ""
+expect_eq "การตัดสต็อกยังผูกใบงานครบ" "select count(*) from $S.stock_moves where garage_id='$SG' and job_id is not null" "$LINKED0"
+q -tA -c "select $S.app_export_garage('$SG')" > "$tmp/exp2.json"
+node -e 'const fs=require("fs");const f=p=>{const d=JSON.parse(fs.readFileSync(p,"utf8")); delete d.savedAt; return d;}; const a=f(process.argv[1]), b=f(process.argv[2]); const walk=(x,y,p)=>{ if (JSON.stringify(x)===JSON.stringify(y)) return; if (x&&y&&typeof x==="object"&&typeof y==="object") { for (const k of new Set([...Object.keys(x),...Object.keys(y)])) walk(x[k],y[k],p+"."+k); } else console.error("DIFF", p, JSON.stringify(x)?.slice(0,80), JSON.stringify(y)?.slice(0,80)); }; walk(a,b,"");' "$tmp/exp1.json" "$tmp/exp2.json" 2>&1 | head -8
+expect_str "export ซ้ำหลังบันทึก = ก่อนบันทึก ทุกไบต์ (ยกเว้น savedAt; id ย่อยทุกตัวคงที่) — ไปกลับคงที่" "$(node -e 'const f=p=>{const d=JSON.parse(require("fs").readFileSync(p,"utf8")); delete d.savedAt; return JSON.stringify(d);}; console.log(f(process.argv[1])===f(process.argv[2]))' "$tmp/exp1.json" "$tmp/exp2.json")" "true"
+node -e 'const fs=require("fs"); const d=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); d.jobs[0].notes="แก้จากแอป"; d.jobs.push({...d.jobs[1], id:"new-from-app", jobNumber:"APP-0001", claims:[], damages:[], docs:[]}); d.customers.push({id:"cust-app", name:"ลูกค้าใหม่", phone:"0800000000", lineId:"", email:"", address:"", notes:"", createdAt:""}); fs.writeFileSync(process.argv[2], JSON.stringify(d));' "$tmp/exp2.json" "$tmp/exp3.json"
+asf "$SOWN" "$SG" "select $S.app_save_garage(:'d'::jsonb)" "$tmp/exp3.json" >/dev/null
+expect_eq "แก้ใบงาน/เพิ่มใบงาน/เพิ่มลูกค้าจากแอป แล้วอยู่ในตารางจริง" "select (select notes from $S.jobs where garage_id='$SG' and legacy_id=(select legacy_id from $S.jobs where garage_id='$SG' and notes='แก้จากแอป'))||'/'||(select count(*) from $S.jobs where garage_id='$SG')||'/'||(select count(*) from $S.customers where garage_id='$SG' and legacy_id='cust-app')" "แก้จากแอป/81/1"
+expect_eq "ตัวนับเลขงานไม่ถอยหลังหลังบันทึก" "select count(*) from $S.job_counters where garage_id='$SG' and prefix='APP-' and last_number=1" "1"
+out="$(asf "$SOWN" "$SG" "select $S.app_save_garage(:'d'::jsonb, '2000-01-01T00:00:00.000Z')" "$tmp/exp3.json")"
+grep -q "โหลดใหม่" <<<"$out" && ok "บันทึกทับข้อมูลที่ถูกแก้จากอีกเครื่อง: ปฏิเสธ (savedAt ไม่ตรง)" || bad "stale save" "$out"
+# บทบาทอื่นในอู่เดียวกัน (สมาชิกใหม่: บัญชี / ช่าง / viewer)
+SACC="$(val "select gen_random_uuid()")"; SMECH="$(val "select gen_random_uuid()")"; SVIEW="$(val "select gen_random_uuid()")"
+q -c "insert into $S.app_users (auth_user_id, email) values ('$SACC','s-acc@example.test'),('$SMECH','s-mech@example.test'),('$SVIEW','s-view@example.test');
+insert into $S.memberships (garage_id, user_id, role) select '$SG', user_id, case email when 's-acc@example.test' then 'accountant' when 's-mech@example.test' then 'mechanic' else 'viewer' end from $S.app_users where email like 's-%@example.test';
+update $S.staff set user_id=(select user_id from $S.app_users where email='s-mech@example.test') where garage_id='$SG' and staff_id=(select staff_id from $S.job_assignments where garage_id='$SG' and duty='mechanic' group by staff_id order by count(*) desc limit 1);" >/dev/null
+q -tA -c "$(as_sql "$SOWN" "$SG" "select $S.app_export_garage()")" | tail -1 > "$tmp/sg.json"
+node -e 'const fs=require("fs"); const d=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); d.shop.name="แอบเปลี่ยนชื่อ"; d.shop.stockItems=[]; d.shop.stockMoves=[]; fs.writeFileSync(process.argv[2], JSON.stringify(d));' "$tmp/sg.json" "$tmp/sg-acc.json"
+GSTOCK0="$(val "select count(*)||'/'||(select count(*) from $S.stock_moves where garage_id='$SG') from $S.stock_items where garage_id='$SG'")"
+GNAME0="$(val "select name from $S.garages where garage_id='$SG'")"
+out="$(asf "$SACC" "$SG" "select $S.app_save_garage(:'d'::jsonb)" "$tmp/sg-acc.json" | tail -1)"
+[[ "$out" =~ Z$ ]] && ok "บัญชีบันทึกงานได้" || bad "accountant save" "$out"
+expect_eq "บัญชี (สต็อกอ่านอย่างเดียว) บันทึกแล้วสต็อกไม่ถูกแตะ" "select count(*)||'/'||(select count(*) from $S.stock_moves where garage_id='$SG') from $S.stock_items where garage_id='$SG'" "$GSTOCK0"
+expect_eq "บัญชี (ไม่ใช่ admin) เปลี่ยนชื่ออู่/ตั้งค่าไม่ได้" "select name from $S.garages where garage_id='$SG'" "$GNAME0"
+expect_eq "บัญชี export เห็นสต็อก (อ่านอย่างเดียว)" "$(as_sql $SACC $SG "select jsonb_array_length($S.app_export_garage() -> 'shop' -> 'stockItems') > 0")" "t"
+expect_eq "ช่าง export เห็นเฉพาะใบงานที่ได้รับ (น้อยกว่าทั้งอู่ แต่ไม่ว่าง) และไม่เห็นสต็อก" "$(as_sql $SMECH $SG "select (jsonb_array_length($S.app_export_garage() -> 'jobs') between 1 and 80)||'/'||jsonb_array_length($S.app_export_garage() -> 'shop' -> 'stockItems')")" "true/0"
+expect_fail "ช่างบันทึกทั้งอู่ไม่ได้ (จะลบงานที่มองไม่เห็น)" "$(as_sql $SMECH $SG "select $S.app_save_garage('{\"shop\":{},\"jobs\":[]}')")" "ไม่มีสิทธิ์บันทึก"
+expect_fail "viewer บันทึกไม่ได้" "$(as_sql $SVIEW $SG "select $S.app_save_garage('{\"shop\":{},\"jobs\":[]}')")" "ไม่มีสิทธิ์บันทึก"
+expect_fail "ไม่ได้เลือกอู่ → บันทึกไม่ได้" "$(as_sql $SOWN - "select $S.app_save_garage('{\"shop\":{},\"jobs\":[]}')")" "ยังไม่ได้เลือกอู่"
+expect_fail "เจ้าของอู่ A บันทึกลงอู่ที่ไม่ใช่สมาชิกไม่ได้" "$(as_sql $OA $SG "select $S.app_save_garage('{\"shop\":{},\"jobs\":[]}')")" "ไม่มีสิทธิ์บันทึก"
+expect_fail "ผู้ใช้ทั่วไปเรียก _import_into ตรง ๆ ไม่ได้" "$(as_sql $SOWN $SG "select $S._import_into('$SG', '$SG', '{}', '{}', true)")" "permission denied"
+# ── app_set_member: เจ้าของจัดการพนักงาน ──
+SGH="$(val "select branch_id from $S.branches where garage_id='$SG' and is_main")"
+expect_ok "เจ้าของเพิ่มพนักงานใหม่ด้วยอีเมล (บทบาทช่าง สาขาหลัก)" "$(as_sql $SOWN $SG "select $S.app_set_member('New.Tech@Example.test', 'mechanic', '$SGH', true)")"
+expect_eq "สมาชิกใหม่: อีเมลเก็บตัวเล็ก บทบาท/สาขา/สถานะถูก" "select m.role||'/'||(m.branch_id='$SGH')||'/'||m.active from $S.memberships m join $S.app_users u using (user_id) where m.garage_id='$SG' and u.email='new.tech@example.test'" "mechanic/true/true"
+expect_ok "เจ้าของเปลี่ยนบทบาทและระงับพนักงานได้" "$(as_sql $SOWN $SG "select $S.app_set_member('new.tech@example.test', 'accountant', null, false)")"
+expect_eq "แก้แถวเดิม ไม่สร้างซ้ำ" "select count(*)||'/'||max(m.role)||'/'||bool_and(not m.active) from $S.memberships m join $S.app_users u using (user_id) where m.garage_id='$SG' and u.email='new.tech@example.test'" "1/accountant/true"
+expect_fail "ตั้งเจ้าของเพิ่มผ่าน app_set_member ไม่ได้" "$(as_sql $SOWN $SG "select $S.app_set_member('x2@example.test', 'owner')")" "บทบาทไม่ถูกต้อง"
+expect_fail "บทบาทแปลก ๆ ไม่ได้" "$(as_sql $SOWN $SG "select $S.app_set_member('x2@example.test', 'superuser')")" "บทบาทไม่ถูกต้อง"
+expect_fail "อีเมลผิดรูปแบบไม่ได้" "$(as_sql $SOWN $SG "select $S.app_set_member('ไม่ใช่อีเมล', 'viewer')")" "อีเมลไม่ถูกต้อง"
+expect_fail "สาขาของอู่อื่นใช้ไม่ได้" "$(as_sql $SOWN $SG "select $S.app_set_member('x2@example.test', 'viewer', '$HB')")" "ไม่พบสาขา"
+SOWN_EMAIL="$(val "select email from $S.app_users where auth_user_id='$SOWN'")"
+expect_fail "ลดสิทธิ์เจ้าของอู่ผ่าน app_set_member ไม่ได้" "$(as_sql $SOWN $SG "select $S.app_set_member('$SOWN_EMAIL', 'viewer')")" "เป็นเจ้าของอู่"
+expect_fail "นักบัญชีจัดการพนักงานไม่ได้" "$(as_sql $SACC $SG "select $S.app_set_member('x3@example.test', 'viewer')")" "เฉพาะเจ้าของอู่"
+expect_fail "ช่างจัดการพนักงานไม่ได้" "$(as_sql $SMECH $SG "select $S.app_set_member('x3@example.test', 'viewer')")" "เฉพาะเจ้าของอู่"
+expect_fail "ยังไม่เลือกอู่ → จัดการพนักงานไม่ได้" "$(as_sql $SOWN - "select $S.app_set_member('x3@example.test', 'viewer')")" "ยังไม่ได้เลือกอู่"
+expect_fail "เจ้าของอู่อื่นจัดการพนักงานอู่นี้ไม่ได้" "$(as_sql $OA $SG "select $S.app_set_member('x3@example.test', 'viewer')")" "เฉพาะเจ้าของอู่"
+expect_eq "ไม่มีสมาชิก x2/x3 หลุดเข้าไป" "select count(*) from $S.memberships m join $S.app_users u using (user_id) where u.email in ('x2@example.test','x3@example.test')" "0"
 # ── undo_import ย้อนกลับอู่ที่ย้ายสำเร็จ ──
 SBATCH="$(val "select batch_id from $S.import_batches where garage_id='$SG'")"
 expect_eq "undo_import ย้อนอู่ที่ย้ายเข้ามาได้ ไม่เหลือข้อมูลของอู่" "select $S.undo_import('$SBATCH')" "$SG"
