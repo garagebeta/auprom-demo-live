@@ -1,7 +1,7 @@
 /**
  * ชื่อเครื่อง (device seat) และบันทึกการเข้าใช้ของแต่ละอู่ — server-only
  * เก็บเป็นไฟล์ข้างอู่ (device-seats.json / dev-access.json) ที่คอนโซล Developer แยก (console/) อ่านและแก้ได้
- * แอปอู่ไม่มีเมนู Developer แล้ว: ชื่อ "ผู้สร้าง" ผูกกับเครื่องได้เฉพาะบัญชีที่ล็อกอินเป็นผู้ดูแลแพลตฟอร์มเท่านั้น (ไม่มีรหัสแยก)
+ * แอปอู่ไม่มีหน้า Developer แล้ว: ชื่อ "ผู้สร้าง" ผูกกับเครื่องได้เฉพาะบัญชีที่ล็อกอินเป็นผู้ดูแลแพลตฟอร์มเท่านั้น (ไม่มีรหัสแยก)
  */
 import { garageObjectPath, ownerFromAuth, type ShopOwner } from "@/lib/garage-cloud.server";
 import { storageDownload, storageUpload } from "@/lib/object-storage.server";
