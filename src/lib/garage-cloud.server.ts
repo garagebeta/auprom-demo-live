@@ -194,7 +194,7 @@ function mediaId(value: string): string {
 
 export async function writeMedia(owner: ShopOwner, dataUrl: string): Promise<string> {
   assertOwnerCanSaveJob(owner);
-  if (!dataUrl.startsWith("data:image/") || dataUrl.length < 80 || dataUrl.length > 1_600_000) {
+  if (!dataUrl.startsWith("data:image/") || dataUrl.length < 80 || dataUrl.length > 8_000_000) {
     throw new Error("รูปไม่พร้อมอัปขึ้นที่เก็บกลาง");
   }
   const id = mediaId(dataUrl);
