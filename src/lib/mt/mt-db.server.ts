@@ -170,3 +170,21 @@ export async function mtAddBranch(who: MtIdentity, garageId: string, input: { co
     await query(`insert into ${s}.branches (garage_id, code, name) values ($1, $2, $3)`, [garageId, input.code, input.name]);
   });
 }
+
+/** จำนวนรูปสูงสุดต่อใบงานของอู่ (รูปเอกสาร / รูปความเสียหาย) — สมาชิกทุกบทบาทอ่านได้ ; canEdit = เป็นเจ้าของอู่ */
+export async function mtPhotoLimits(who: MtIdentity, garageId: string): Promise<{ doc: number; damage: number; canEdit: boolean }> {
+  return asUser(who, garageId, async (query, s) => {
+    const rows = await query<{ l: { doc: number; damage: number; canEdit: boolean } }>(`select ${s}.app_photo_limits() as l`);
+    const l = rows[0]?.l;
+    return { doc: Number(l?.doc), damage: Number(l?.damage), canEdit: l?.canEdit === true };
+  });
+}
+
+/** เฉพาะเจ้าของอู่ (ตรวจใน app_set_photo_limits) */
+export async function mtSetPhotoLimits(who: MtIdentity, garageId: string, doc: number, damage: number): Promise<{ doc: number; damage: number; canEdit: boolean }> {
+  return asUser(who, garageId, async (query, s) => {
+    const rows = await query<{ l: { doc: number; damage: number; canEdit: boolean } }>(`select ${s}.app_set_photo_limits($1, $2) as l`, [doc, damage]);
+    const l = rows[0]?.l;
+    return { doc: Number(l?.doc), damage: Number(l?.damage), canEdit: true };
+  });
+}

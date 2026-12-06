@@ -63,7 +63,10 @@ export function PhotoPicker({
   async function addFiles(files: FileList | null) {
     if (!files?.length || busy) return;
     const room = max - photosRef.current.length;
-    if (room <= 0) return;
+    if (room <= 0) {
+      toast.message("ครบจำนวนแล้ว — เพิ่มรูปไม่ได้ (รูปเดิมยังอยู่ครบ)");
+      return;
+    }
     const list = Array.from(files).slice(0, room);
     for (const slot of queueRef.current) if (slot.preview.startsWith("blob:")) URL.revokeObjectURL(slot.preview);
     filesRef.current.clear();

@@ -10,6 +10,8 @@ import { DAMAGE_SEVERITIES, type Damage, type JobType } from "@/lib/types";
 import { emptyDamage, type DamageDraft } from "@/lib/damage";
 import { guessBillKind } from "@/lib/parts";
 import { MAX_JOB_PHOTOS } from "@/lib/photos";
+import { PhotoLimitNotice } from "@/components/photo-limit-notice";
+import { usePhotoLimits } from "@/lib/use-photo-limits";
 import { createId, cn } from "@/lib/utils";
 
 // ERP 1.04: สีระดับเดียวกันทั้งแอป (เขียว/เหลือง/ส้ม/แดง) — ปุ่มมีตัวอักษรระดับเสมอ
@@ -162,15 +164,18 @@ export function JobAlbum({
   photos: string[];
   onChange: (photos: string[]) => void;
 }) {
+  const limits = usePhotoLimits();
+  const cap = Math.min(MAX_JOB_PHOTOS, limits.damage);
   return (
     <div className="grid gap-2">
       <div className="flex items-baseline justify-between gap-2">
         <p className="text-sm font-medium">อัลบั้มรูปความเสียหาย</p>
         <p className="text-xs text-muted">
-          {photos.length}/{MAX_JOB_PHOTOS} รูป ทั้งใบงาน
+          {photos.length}/{limits.damage} รูป ต่อใบงาน
         </p>
       </div>
-      <PhotoPicker photos={photos} max={MAX_JOB_PHOTOS} onChange={onChange} />
+      <PhotoLimitNotice group="damage" used={photos.length} limit={limits.damage} />
+      <PhotoPicker photos={photos} max={cap} onChange={onChange} />
     </div>
   );
 }

@@ -15,7 +15,10 @@ import {
   makeJobDoc,
 } from "@/lib/docs";
 import { todayIso } from "@/lib/format";
+import { PhotoLimitNotice } from "@/components/photo-limit-notice";
 import { compressForUpload } from "@/lib/photos";
+import { docPhotoCount, roomFor } from "@/lib/photo-limits";
+import { usePhotoLimits } from "@/lib/use-photo-limits";
 import { beginPhotoUpload, endPhotoUpload, mapPool } from "@/lib/photo-upload-busy";
 import { uploadPhotoDataUrl } from "@/lib/publish-photo";
 import type { Job, JobDocument } from "@/lib/types";
@@ -52,6 +55,11 @@ export function JobDocs({
   docsRef.current = job.docs ?? [];
   queueRef.current = queue;
   const all = jobDocs(job);
+  const limits = usePhotoLimits();
+  const docUsed = docPhotoCount(job);
+  const docRoom = roomFor(docUsed, limits.doc);
+  const docRoomRef = useRef(docRoom);
+  docRoomRef.current = docRoom;
 
   useEffect(() => () => {
     for (const slot of queueRef.current) if (slot.preview.startsWith("blob:")) URL.revokeObjectURL(slot.preview);
@@ -102,7 +110,18 @@ export function JobDocs({
       toast.message("อัลบั้มเอกสารครบ 80 ไฟล์แล้ว");
       return;
     }
-    const list = Array.from(files).slice(0, room);
+    // จำนวนรูปเอกสารสูงสุดต่อใบงานใช้กับ "รูป" เท่านั้น (PDF ไม่นับ) — รูปที่เกินจะไม่ถูกอัป ส่วนรูปเดิมไม่ถูกแตะ
+    const picked = Array.from(files);
+    const isPic = (f: File) => (f.type || "").startsWith("image/");
+    const pics = picked.filter(isPic);
+    const others = picked.filter((f) => !isPic(f));
+    const allowedPics = pics.slice(0, docRoomRef.current);
+    if (pics.length > 0 && allowedPics.length === 0 && others.length === 0) {
+      toast.message(`ครบจำนวนแล้ว — รูปเอกสารสูงสุด ${limits.doc} รูปต่อใบงาน (รูปเดิมยังอยู่ครบ)`);
+      return;
+    }
+    if (pics.length > allowedPics.length) toast.message(`เพิ่มได้อีก ${allowedPics.length} รูป สูงสุด ${limits.doc} รูปต่อใบงาน — รูปที่เกินไม่ได้อัป`);
+    const list = [...allowedPics, ...others].slice(0, room);
     for (const slot of queueRef.current) if (slot.preview.startsWith("blob:")) URL.revokeObjectURL(slot.preview);
     filesRef.current.clear();
     const slots: PhotoUploadSlot[] = list.map((file) => {
@@ -117,7 +136,7 @@ export function JobDocs({
       const { added, missed } = await runSlots(slots);
       if (missed > 0) toast.error(`อัปไม่สำเร็จ ${missed} ไฟล์ ไฟล์ที่สำเร็จถูกบันทึกแล้ว กดอัปต่อที่เหลือได้`);
       else if (added > 0) toast.success("อัปโหลดครบแล้ว");
-      if (files.length > room) toast.message(`เพิ่มได้อีก ${room} ไฟล์`);
+      if (picked.length > list.length && room < picked.length) toast.message(`เพิ่มได้อีก ${room} ไฟล์`);
     } finally {
       endPhotoUpload();
       setBusy(false);
@@ -182,11 +201,11 @@ export function JobDocs({
         </Button>
       </div>
       <div className="flex flex-wrap gap-2">
-        <Button type="button" variant="secondary" size="sm" disabled={busy || all.length >= 80} onClick={() => cameraRef.current?.click()}>
+        <Button type="button" variant="secondary" size="sm" disabled={busy || all.length >= 80 || docRoom <= 0} onClick={() => cameraRef.current?.click()}>
           <Camera className="size-4" />
           ถ่ายเอกสาร
         </Button>
-        <Button type="button" variant="outline" size="sm" disabled={busy || all.length >= 80} onClick={() => imageRef.current?.click()}>
+        <Button type="button" variant="outline" size="sm" disabled={busy || all.length >= 80 || docRoom <= 0} onClick={() => imageRef.current?.click()}>
           <ImagePlus className="size-4" />
           คลังรูป
         </Button>
@@ -195,6 +214,10 @@ export function JobDocs({
           อัปโหลดเอกสาร
         </Button>
       </div>
+      <p className="text-xs text-muted" data-photo-count="doc">
+        รูปเอกสารของใบงานนี้ {docUsed}/{limits.doc} รูป (รวมรูปเอกสารอะไหล่ · PDF ไม่นับ)
+      </p>
+      <PhotoLimitNotice group="doc" used={docUsed} limit={limits.doc} />
       <PhotoUploadPanel slots={queue} onRetry={() => void retryRest()} onRetryRest={() => void retryRest()} />
 
       {all.length === 0 ? (

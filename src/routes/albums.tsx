@@ -13,6 +13,7 @@ import { useGarage } from "@/lib/store";
 import type { JobDocument } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { MAX_JOB_PHOTOS } from "@/lib/photos";
+import { damagePhotoCount } from "@/lib/photo-limits";
 
 export const Route = createFileRoute("/albums")({ component: AlbumsPage });
 
@@ -175,6 +176,8 @@ function AlbumsPage() {
                 </Link>
               </div>
               <AlbumManager
+                group="damage"
+                groupUsed={damagePhotoCount(current.job)}
                 photos={current.photos}
                 plate={current.job.plate}
                 jobNumber={current.job.jobNumber}

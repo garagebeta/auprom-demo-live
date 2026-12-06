@@ -766,6 +766,9 @@ alter table __SCHEMA__.job_qc_items add column if not exists legacy_id text;
 alter table __SCHEMA__.job_installments add column if not exists legacy_id text;
 alter table __SCHEMA__.job_money_notes add column if not exists legacy_id text;
 alter table __SCHEMA__.stock_items add column if not exists position integer not null default 0;
+-- จำนวนรูปสูงสุดต่อใบงาน (รายอู่) : รูปเอกสาร / รูปความเสียหาย — เจ้าของอู่และคอนโซลผู้ดูแลระบบแก้ได้ ; จำกัดเฉพาะการเพิ่ม ไม่ลบรูปเดิม
+alter table __SCHEMA__.garages add column if not exists photo_limit_doc integer not null default 20 check (photo_limit_doc between 1 and 500);
+alter table __SCHEMA__.garages add column if not exists photo_limit_damage integer not null default 40 check (photo_limit_damage between 1 and 500);
 
 -- ───────── ตัวตนผู้เรียก และอู่ที่เลือกอยู่ (active garage) ─────────
 -- ผู้ใช้: request.jwt.claims ->> 'sub' (Supabase Auth ตั้งให้ทุกคำขอ) จับคู่กับ app_users.auth_user_id
@@ -2246,6 +2249,35 @@ begin
   return mid;
 end $$;
 
+-- จำนวนรูปสูงสุดต่อใบงานของอู่ที่เลือก: สมาชิกทุกบทบาทอ่านได้ (ใช้แสดงคำเตือน/บังคับฝั่งเซิร์ฟเวอร์) ; แก้ได้เฉพาะเจ้าของอู่
+create or replace function __SCHEMA__.app_photo_limits() returns jsonb
+language plpgsql stable security definer set search_path = pg_catalog, __SCHEMA__ as $$
+declare g uuid := __SCHEMA__.active_garage_id(); r record;
+begin
+  if g is null then raise exception 'ยังไม่ได้เลือกอู่' using errcode = '42501'; end if;
+  if not __SCHEMA__.has_access(g, null, array['owner','manager','creator','accountant','advisor','qc_inspector','mechanic','contractor','viewer']) then
+    raise exception 'ไม่มีสิทธิ์ในอู่นี้' using errcode = '42501';
+  end if;
+  select photo_limit_doc, photo_limit_damage into r from __SCHEMA__.garages where garage_id = g;
+  return jsonb_build_object('doc', r.photo_limit_doc, 'damage', r.photo_limit_damage,
+                            'canEdit', __SCHEMA__.has_access(g, null, '{owner}'::text[]));
+end $$;
+
+create or replace function __SCHEMA__.app_set_photo_limits(p_doc integer, p_damage integer) returns jsonb
+language plpgsql security definer set search_path = pg_catalog, __SCHEMA__ as $$
+declare g uuid := __SCHEMA__.active_garage_id();
+begin
+  if g is null then raise exception 'ยังไม่ได้เลือกอู่' using errcode = '42501'; end if;
+  if not __SCHEMA__.has_access(g, null, '{owner}'::text[]) then
+    raise exception 'เฉพาะเจ้าของอู่เท่านั้นที่ตั้งจำนวนรูปสูงสุดได้' using errcode = '42501';
+  end if;
+  if p_doc is null or p_damage is null or p_doc not between 1 and 500 or p_damage not between 1 and 500 then
+    raise exception 'จำนวนรูปต้องเป็นเลข 1–500';
+  end if;
+  update __SCHEMA__.garages set photo_limit_doc = p_doc, photo_limit_damage = p_damage where garage_id = g;
+  return jsonb_build_object('doc', p_doc, 'damage', p_damage, 'canEdit', true);
+end $$;
+
 -- ───────── ประวัติการแก้ไข (history) ─────────
 -- app_append_history: บันทึกรายการประวัติ 1 รายการของอู่ที่เลือก (ผู้ใช้ที่บันทึกใบงานนั้นได้ — รวมช่าง/ผู้รับเหมาเฉพาะใบที่เห็น)
 --   อีเมลผู้แก้ถูกตั้งจากบัญชีที่ล็อกอินอยู่เสมอ (ไม่เชื่อค่าที่ส่งมา) ; id เดิมซ้ำ = ไม่เพิ่มซ้ำ
@@ -2421,6 +2453,33 @@ begin
   end if;
 end $$;
 
+create or replace function __SCHEMA__.platform_photo_limits(p_garage uuid) returns jsonb
+language plpgsql stable security definer set search_path = pg_catalog, __SCHEMA__ as $$
+declare r record;
+begin
+  perform __SCHEMA__._platform_guard();
+  select photo_limit_doc, photo_limit_damage into r from __SCHEMA__.garages where garage_id = p_garage;
+  if not found then raise exception 'ไม่พบอู่'; end if;
+  return jsonb_build_object('doc', r.photo_limit_doc, 'damage', r.photo_limit_damage);
+end $$;
+
+create or replace function __SCHEMA__.platform_set_photo_limits(p_garage uuid, p_doc integer, p_damage integer) returns jsonb
+language plpgsql security definer set search_path = pg_catalog, __SCHEMA__ as $$
+declare before jsonb;
+begin
+  perform __SCHEMA__._platform_guard();
+  if p_doc is null or p_damage is null or p_doc not between 1 and 500 or p_damage not between 1 and 500 then
+    raise exception 'จำนวนรูปต้องเป็นเลข 1–500';
+  end if;
+  select jsonb_build_object('doc', photo_limit_doc, 'damage', photo_limit_damage) into before
+    from __SCHEMA__.garages where garage_id = p_garage for update;
+  if before is null then raise exception 'ไม่พบอู่'; end if;
+  update __SCHEMA__.garages set photo_limit_doc = p_doc, photo_limit_damage = p_damage where garage_id = p_garage;
+  perform __SCHEMA__._platform_log('garage.photo_limits', p_garage,
+            jsonb_build_object('before', before, 'after', jsonb_build_object('doc', p_doc, 'damage', p_damage)));
+  return jsonb_build_object('doc', p_doc, 'damage', p_damage);
+end $$;
+
 create or replace function __SCHEMA__.platform_list_branches(p_garage uuid)
 returns table (branch_id uuid, code text, name text, is_main boolean, active boolean)
 language plpgsql stable security definer set search_path = pg_catalog, __SCHEMA__ as $$
@@ -2570,6 +2629,17 @@ begin
   return sid;
 end $$;
 
+-- รหัสรูป (media:<id>) ที่ snapshot นี้อ้างอิง — ใช้กับการสำรองรูปแบบเพิ่มทีละส่วน (ไม่บันทึก audit เพราะไม่ใช่การดาวน์โหลดข้อมูล)
+create or replace function __SCHEMA__.platform_snapshot_media_refs(p_garage uuid, p_snapshot uuid) returns text[]
+language plpgsql stable security definer set search_path = pg_catalog, __SCHEMA__ as $$
+declare d jsonb;
+begin
+  perform __SCHEMA__._platform_guard();
+  select doc into d from __SCHEMA__.platform_snapshots where garage_id = p_garage and snapshot_id = p_snapshot;
+  if d is null then raise exception 'ไม่พบชุดสำรอง'; end if;
+  return coalesce((select array_agg(distinct m[1] order by m[1]) from regexp_matches(d::text, 'media:([A-Za-z0-9_-]{8,64})', 'g') as m), '{}'::text[]);
+end $$;
+
 create or replace function __SCHEMA__.platform_list_snapshots(p_garage uuid)
 returns table (snapshot_id uuid, name text, note text, job_count integer, customer_count integer, bytes bigint, created_by_email text, at timestamptz)
 language plpgsql stable security definer set search_path = pg_catalog, __SCHEMA__ as $$
@@ -2649,7 +2719,8 @@ grant execute on function __SCHEMA__.current_user_id(), __SCHEMA__.active_garage
   __SCHEMA__.platform_set_garage_status(uuid, text), __SCHEMA__._iso(timestamptz), __SCHEMA__.app_export_garage(uuid),
   __SCHEMA__._export_job(__SCHEMA__.jobs), __SCHEMA__._export_claim(__SCHEMA__.claims), __SCHEMA__.app_save_garage(jsonb, text),
   __SCHEMA__.app_save_job(jsonb), __SCHEMA__.app_append_history(jsonb), __SCHEMA__.app_read_history(timestamptz, timestamptz),
-  __SCHEMA__.app_set_member(text, text, uuid, boolean) to authenticated, service_role;
+  __SCHEMA__.app_set_member(text, text, uuid, boolean), __SCHEMA__.app_photo_limits(), __SCHEMA__.app_set_photo_limits(integer, integer)
+  to authenticated, service_role;
 -- คอนโซลผู้ดูแลแพลตฟอร์ม — ทุกฟังก์ชันตรวจ is_platform_admin() ภายใน (ผู้ใช้อื่นเรียกได้แต่ถูกปฏิเสธ)
 grant execute on function __SCHEMA__.platform_log(text, uuid, jsonb), __SCHEMA__.platform_garage_stats(),
   __SCHEMA__.platform_create_garage(text, text, text, text, text), __SCHEMA__.platform_update_garage(uuid, text, text, text, text, text),
@@ -2658,7 +2729,9 @@ grant execute on function __SCHEMA__.platform_log(text, uuid, jsonb), __SCHEMA__
   __SCHEMA__.platform_reset_user_link(text), __SCHEMA__.platform_read_history(uuid, timestamptz, timestamptz, integer),
   __SCHEMA__.platform_read_audit(uuid, integer), __SCHEMA__.platform_list_admins(), __SCHEMA__.platform_export_garage(uuid),
   __SCHEMA__.platform_snapshot_garage(uuid, text), __SCHEMA__.platform_list_snapshots(uuid), __SCHEMA__.platform_get_snapshot(uuid, uuid),
-  __SCHEMA__.platform_restore_snapshot(uuid, uuid, text), __SCHEMA__.platform_delete_garage(uuid, text) to authenticated, service_role;
+  __SCHEMA__.platform_restore_snapshot(uuid, uuid, text), __SCHEMA__.platform_delete_garage(uuid, text),
+  __SCHEMA__.platform_photo_limits(uuid), __SCHEMA__.platform_set_photo_limits(uuid, integer, integer),
+  __SCHEMA__.platform_snapshot_media_refs(uuid, uuid) to authenticated, service_role;
 grant execute on function __SCHEMA__.ensure_app_user(uuid, text, text), __SCHEMA__.import_garage_json(jsonb, text, text, jsonb),
   __SCHEMA__.undo_import(uuid), __SCHEMA__.reconcile_garage_json(jsonb, uuid, jsonb, boolean),
   __SCHEMA__.grant_platform_admin(text, text), __SCHEMA__.revoke_platform_admin(text) to service_role;

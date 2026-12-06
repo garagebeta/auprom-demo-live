@@ -7,6 +7,7 @@ import { Card } from "@/components/ui/card";
 import { Input, NativeSelect } from "@/components/ui/input";
 import { Field } from "@/components/ui/label";
 import { StaffListEditor } from "@/components/staff-list";
+import { PhotoLimitsCard } from "@/components/photo-limits-card";
 import { ALERT_LEAD_OPTIONS, requestBrowserNotify } from "@/lib/alerts";
 import { IN_NETWORK_INSURERS, isInNetworkInsurer } from "@/lib/constants";
 import { shopPreQc, shopRepairQc } from "@/lib/qc";
@@ -153,6 +154,7 @@ function SettingsPage() {
         <p className="text-sm text-muted">
           ไม่ส่งรูปขึ้น Google Drive แล้ว รูปใหม่อยู่กับใบงานในอัลบั้ม กดเซฟลงเครื่องหรือแชร์เมื่อต้องการเก็บไฟล์
         </p>
+        <PhotoLimitsCard />
       </Card>
 
       <Card className="grid gap-2 p-5">

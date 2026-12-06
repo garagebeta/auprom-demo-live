@@ -40,6 +40,7 @@ import {
 } from "@/lib/constants";
 import { damagePartOptions, emptyDamage } from "@/lib/damage";
 import { MAX_JOB_PHOTOS } from "@/lib/photos";
+import { damagePhotoCount, docPhotoCount } from "@/lib/photo-limits";
 import { jobClaims, claimTitleLabel } from "@/lib/claims";
 import { chargeRows, chargeTotal } from "@/lib/side-charges";
 import {
@@ -341,7 +342,9 @@ function JobDetailPage() {
       <Card className="grid gap-3 p-4">
         <AlbumManager
             title="รูปเอกสารอะไหล่"
-            detail={`${(job.partsAlbum ?? []).length}/50 รูป · เก็บกับใบงานในที่เก็บของอู่ ไม่ได้อยู่บน Google Drive`}
+            detail={`${(job.partsAlbum ?? []).length} รูปในอัลบั้มนี้ · เก็บกับใบงานในที่เก็บของอู่ ไม่ได้อยู่บน Google Drive`}
+            group="doc"
+            groupUsed={docPhotoCount(job)}
             area="อะไหล่"
             filePrefix="อะไหล่"
             driveOnly
@@ -690,6 +693,8 @@ function JobDetailPage() {
           detail="เก็บกับใบงานในที่เก็บของอู่ ไม่ได้อยู่บน Google Drive"
           area="ก่อนซ่อม"
           filePrefix="ก่อนซ่อม"
+          group="damage"
+          groupUsed={damagePhotoCount(job)}
           driveOnly
           photos={damageAlbum(job).filter((src) => !src.startsWith("data:"))}
           plate={job.plate}
@@ -710,6 +715,8 @@ function JobDetailPage() {
           detail="เก็บกับใบงานในที่เก็บของอู่ ไม่ได้อยู่บน Google Drive"
           area="หลังซ่อม"
           filePrefix="หลังซ่อม"
+          group="damage"
+          groupUsed={damagePhotoCount(job)}
           driveOnly
           photos={(job.afterAlbum ?? []).filter((src) => !src.startsWith("data:"))}
           plate={job.plate}

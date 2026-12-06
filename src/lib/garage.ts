@@ -12,6 +12,7 @@ import { applyEmcsTombstones } from "@/lib/emcs-tombstones";
 import { emptyPreQcItems, emptyQcItems } from "@/lib/qc";
 import { allocateJobNumber } from "@/lib/job-number";
 import { dropForeignDocs, dropForeignMedia, foreignMedia } from "@/lib/shop-report";
+import { checkPhotoLimits } from "@/lib/photo-limits";
 
 const moneyField = z.coerce.number().catch(0);
 
@@ -745,12 +746,32 @@ export const loadMediaFn = createServerFn({ method: "POST" })
 
 export const saveMediaFn = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
-  .validator((data: unknown) => z.object({ dataUrl: z.string().min(80).max(1_600_000) }).parse(data))
+  .validator((data: unknown) => z.object({ dataUrl: z.string().min(80).max(8_000_000) }).parse(data))
   .handler(async ({ context, data }) => {
     const { ownerFromAuth, writeMedia } = await cloud();
     const owner = await ownerFromAuth(ctx(context));
     const ref = await writeMedia(owner, data.dataUrl);
     return { ref };
+  });
+
+export const getPhotoLimitsFn = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .handler(async ({ context }) => {
+    const { ownerFromAuth } = await cloud();
+    const owner = await ownerFromAuth(ctx(context));
+    const { loadPhotoLimitsFor } = await import("@/lib/photo-limits.server");
+    return loadPhotoLimitsFor(owner);
+  });
+
+/** เฉพาะเจ้าของอู่ (ฐานข้อมูลตรวจสิทธิ์ซ้ำใน app_set_photo_limits) */
+export const setPhotoLimitsFn = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((data: unknown) => z.object({ doc: z.number().int().min(1).max(500), damage: z.number().int().min(1).max(500) }).parse(data))
+  .handler(async ({ context, data }) => {
+    const { ownerFromAuth } = await cloud();
+    const owner = await ownerFromAuth(ctx(context));
+    const { savePhotoLimitsFor } = await import("@/lib/photo-limits.server");
+    return savePhotoLimitsFor(owner, data.doc, data.damage);
   });
 
 export const peekGarageFn = createServerFn({ method: "POST" })
@@ -1027,6 +1048,8 @@ export const saveJobFn = createServerFn({ method: "POST" })
     let historyError: unknown = null;
     let jobNumberNote = "";
     const { runHistoryScope, setHistoryActorHint } = await import("@/lib/mt/history-scope");
+    const { loadPhotoLimitsFor } = await import("@/lib/photo-limits.server");
+    const photoLimits = await loadPhotoLimitsFor(owner);
     const saved = await runHistoryScope(() => patchGarageBlob(owner, async (g) => {
       const { resolveActor, diffJob, createEntry, historyEntry: makeEntry, jobActor } = await import("@/lib/history.server");
       const prev = g.jobs.find((j) => j.id === jobData.id);
@@ -1100,6 +1123,9 @@ export const saveJobFn = createServerFn({ method: "POST" })
       next.damages = next.damages.map((row) => ({ ...row, photos: dropForeignMedia(row.photos, foreign) }));
       next.claims = next.claims.map((row) => ({ ...row, album: dropForeignMedia(row.album, foreign) }));
       next.docs = dropForeignDocs(next.docs, foreign);
+      // จำนวนรูปสูงสุดต่อใบงาน (รายอู่): ปฏิเสธเฉพาะการ "เพิ่ม" เกินเพดาน — ใบงานเก่าที่เกินอยู่แล้วเก็บรูปครบ ไม่ลบ
+      const overLimit = checkPhotoLimits(prev ?? null, next, photoLimits);
+      if (overLimit) throw overLimit;
       if (!prev) {
         const assigned = allocateJobNumber(g.jobs, next.jobNumber, next.id);
         if (assigned !== next.jobNumber) {

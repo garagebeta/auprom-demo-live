@@ -7,7 +7,10 @@ import { PhotoUploadPanel, type PhotoUploadSlot } from "@/components/photo-uploa
 import { ResolvedImage } from "@/components/resolved-image";
 import { albumFolderName, downloadAlbumZip, shareAlbum, type AlbumPhoto } from "@/lib/album";
 import { resolveMedia } from "@/lib/media";
+import { PhotoLimitNotice } from "@/components/photo-limit-notice";
 import { MAX_JOB_PHOTOS, compressForUpload } from "@/lib/photos";
+import { roomFor, type PhotoGroup } from "@/lib/photo-limits";
+import { usePhotoLimits } from "@/lib/use-photo-limits";
 import { beginPhotoUpload, endPhotoUpload, mapPool } from "@/lib/photo-upload-busy";
 import { uploadPhotoDataUrl, type PhotoTarget } from "@/lib/publish-photo";
 import { dataUrlMime, dataUrlToBytes, downloadBlob, mimeToExt } from "@/lib/zip";
@@ -35,6 +38,8 @@ export function AlbumManager({
   area = "อัลบั้ม",
   filePrefix: _filePrefix,
   driveOnly: _driveOnly = false,
+  group = "damage",
+  groupUsed,
 }: {
   photos: string[];
   plate: string;
@@ -46,7 +51,18 @@ export function AlbumManager({
   area?: string;
   filePrefix?: string;
   driveOnly?: boolean;
+  /** กลุ่มจำนวนรูปสูงสุดต่อใบงาน: damage = รูปความเสียหาย (ก่อน/หลังซ่อม) , doc = รูปเอกสาร (เอกสารอะไหล่) */
+  group?: PhotoGroup;
+  /** จำนวนรูปที่ใบงานนี้ใช้ไปแล้วในกลุ่มนี้ (ทุกอัลบั้มรวมกัน) — ไม่ส่ง = นับเฉพาะอัลบั้มนี้ */
+  groupUsed?: number;
 }) {
+  const limits = usePhotoLimits();
+  const groupLimit = limits[group];
+  const used = groupUsed ?? photos.length;
+  const usedRef = useRef(used);
+  usedRef.current = used;
+  const limitRef = useRef(groupLimit);
+  limitRef.current = groupLimit;
   const cameraRef = useRef<HTMLInputElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const photosRef = useRef(photos);
@@ -100,9 +116,9 @@ export function AlbumManager({
 
   async function addFiles(list: FileList | null) {
     if (!list?.length || busy) return;
-    const room = MAX_JOB_PHOTOS - photosRef.current.length;
+    const room = Math.min(MAX_JOB_PHOTOS - photosRef.current.length, roomFor(usedRef.current, limitRef.current));
     if (room <= 0) {
-      toast.message(`อัลบั้มนี้ครบ ${MAX_JOB_PHOTOS} รูปแล้ว`);
+      toast.message(`ครบจำนวนแล้ว — ${group === "doc" ? "รูปเอกสาร" : "รูปความเสียหาย"} สูงสุด ${limitRef.current} รูปต่อใบงาน (รูปเดิมยังอยู่ครบ)`);
       return;
     }
     const files = Array.from(list).slice(0, room);
@@ -120,7 +136,7 @@ export function AlbumManager({
       const { added, missed } = await runSlots(slots);
       if (missed > 0) toast.error(missed === files.length ? "อัปรูปขึ้นที่เก็บของอู่ไม่สำเร็จ รูปนี้ยังไม่ได้บันทึก" : `อัปไม่สำเร็จ ${missed} รูป รูปที่สำเร็จถูกบันทึกแล้ว กดอัปต่อที่เหลือได้`);
       else if (added > 0) toast.success("อัปโหลดครบแล้ว");
-      if (list.length > room) toast.message(`เพิ่มได้อีก ${room} รูป สูงสุด ${MAX_JOB_PHOTOS} รูปต่อใบงาน`);
+      if (list.length > room) toast.message(`เพิ่มได้อีก ${room} รูป สูงสุด ${limitRef.current} รูปต่อใบงาน — รูปที่เกินไม่ได้อัป`);
     } finally {
       endPhotoUpload();
       setBusy(false);
@@ -162,15 +178,15 @@ export function AlbumManager({
           </p>
           <p className="mt-1 text-sm text-muted">
             {detail ??
-              `${photos.length}/${MAX_JOB_PHOTOS} รูป · ${plate || "ยังไม่ระบุทะเบียน"}${jobNumber ? ` · ${jobNumber}` : ""} · เก็บกับใบงานในที่เก็บของอู่ ไม่ได้อยู่บน Google Drive`}
+              `${photos.length} รูปในอัลบั้มนี้ · ${plate || "ยังไม่ระบุทะเบียน"}${jobNumber ? ` · ${jobNumber}` : ""} · เก็บกับใบงานในที่เก็บของอู่ ไม่ได้อยู่บน Google Drive`}
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
-          <Button type="button" size="sm" variant="outline" disabled={busy || photos.length >= MAX_JOB_PHOTOS} onClick={() => cameraRef.current?.click()}>
+          <Button type="button" size="sm" variant="outline" disabled={busy || photos.length >= MAX_JOB_PHOTOS || roomFor(used, groupLimit) <= 0} onClick={() => cameraRef.current?.click()}>
             <Camera className="size-3.5" />
             ถ่ายรูป
           </Button>
-          <Button type="button" size="sm" variant="outline" disabled={busy || photos.length >= MAX_JOB_PHOTOS} onClick={() => fileRef.current?.click()}>
+          <Button type="button" size="sm" variant="outline" disabled={busy || photos.length >= MAX_JOB_PHOTOS || roomFor(used, groupLimit) <= 0} onClick={() => fileRef.current?.click()}>
             <ImagePlus className="size-3.5" />
             เพิ่มรูป
           </Button>
@@ -208,6 +224,10 @@ export function AlbumManager({
         </div>
       </div>
 
+      <p className="text-xs text-muted" data-photo-count={group}>
+        {group === "doc" ? "รูปเอกสาร" : "รูปความเสียหาย"}ของใบงานนี้ {used}/{groupLimit} รูป
+      </p>
+      <PhotoLimitNotice group={group} used={used} limit={groupLimit} />
       <PhotoUploadPanel slots={queue} onRetry={(key) => void retryRest()} onRetryRest={() => void retryRest()} />
 
       {photos.length === 0 ? (
