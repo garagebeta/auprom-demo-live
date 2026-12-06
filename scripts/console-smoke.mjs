@@ -163,6 +163,36 @@ try {
   );
   const snap = await act(cookie, "snapshots.create", { garageId, note: "smoke" });
   check("สำรองข้อมูล", snap.status === 200 && snap.body.snapshotId);
+  // สำรองรูปเบื้องหลัง: ชุดแรกเสร็จ (อู่ใหม่ไม่มีรูป) และชุดที่สองไม่เพิ่มพื้นที่
+  const waitPhotos = async (snapshotId) => {
+    for (let i = 0; i < 40; i += 1) {
+      const l = await act(cookie, "snapshots.list", { garageId });
+      const row = (l.body.snapshots || []).find((x) => x.snapshot_id === snapshotId);
+      if (row?.photos && row.photos.status !== "running") return { row, store: l.body.photoStore };
+      await new Promise((r) => setTimeout(r, 500));
+    }
+    return {};
+  };
+  const p1 = await waitPhotos(snap.body.snapshotId);
+  check("สำรองรูปชุดแรกเสร็จ", p1.row?.photos?.status === "done", JSON.stringify(p1.row?.photos));
+  const snap2 = await act(cookie, "snapshots.create", { garageId, note: "smoke-2" });
+  const p2 = await waitPhotos(snap2.body.snapshotId);
+  check("สำรองรูปรอบสองไม่เพิ่มรูปใหม่", p2.row?.photos?.newFiles === 0 && p2.row?.photos?.newBytes === 0, JSON.stringify(p2.row?.photos));
+  check("คอนโซลแสดงพื้นที่รูปสำรอง", typeof p2.store?.bytes === "number" && typeof p2.store?.files === "number", JSON.stringify(p2.store));
+  check("สำรองรูปต่ออีกครั้งได้", (await act(cookie, "snapshots.photos", { garageId, snapshotId: snap.body.snapshotId })).status === 200);
+  check("ชุดสำรองที่ไม่มีอยู่สำรองรูปไม่ได้", (await act(cookie, "snapshots.photos", { garageId, snapshotId: "00000000-0000-4000-8000-000000000000" })).status === 400);
+  const rs = await act(cookie, "snapshots.restore", { garageId, snapshotId: snap2.body.snapshotId, confirm: slug });
+  check("กู้คืนพร้อมรูป", rs.status === 200 && rs.body.photos?.hasBackup === true, JSON.stringify(rs.body));
+  check("กู้คืนต้องพิมพ์ slug ให้ตรง", (await act(cookie, "snapshots.restore", { garageId, snapshotId: snap2.body.snapshotId, confirm: "wrong" })).status === 400);
+  // จำนวนรูปสูงสุดต่อใบงาน
+  const lim0 = await act(cookie, "limits.get", { garageId });
+  check("จำนวนรูปเริ่มต้น 20/40", lim0.body.limits?.doc === 20 && lim0.body.limits?.damage === 40, JSON.stringify(lim0.body));
+  const lim1 = await act(cookie, "limits.set", { garageId, doc: 25, damage: 60 });
+  check("คอนโซลตั้งจำนวนรูป", lim1.status === 200 && lim1.body.limits?.doc === 25 && lim1.body.limits?.damage === 60, JSON.stringify(lim1.body));
+  check("จำนวนรูป 0 ไม่ผ่าน", (await act(cookie, "limits.set", { garageId, doc: 0, damage: 10 })).status === 400);
+  check("จำนวนรูป 501 ไม่ผ่าน", (await act(cookie, "limits.set", { garageId, doc: 10, damage: 501 })).status === 400);
+  d = await act(cookie, "garage.detail", { garageId });
+  check("รายละเอียดอู่แสดงจำนวนรูป", d.body.limits?.doc === 25 && d.body.photoStore, JSON.stringify(d.body.limits));
   const exp = await act(cookie, "garage.export", { garageId });
   check("ส่งออก JSON", exp.status === 200 && exp.body.doc && exp.body.filename?.startsWith(slug));
   check(
@@ -201,6 +231,7 @@ check(
     "member.set",
     "member.remove",
     "snapshot.create",
+    "garage.photo_limits",
     "garage.export",
     "garage.delete",
   ].every((a) => actions.includes(a)),

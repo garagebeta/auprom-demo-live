@@ -258,7 +258,7 @@ async function renderGarages(body) {
       h(
         "p",
         { class: "muted small" },
-        `รวม ใบงาน ${sum("jobs")} · ลูกค้า ${sum("customers")} · รูป ${sum("photos")} · ที่เก็บไฟล์ ${fmtBytes(rows.reduce((a, r) => a + Number(r.storage?.bytes || 0), 0))}`,
+        `รวม ใบงาน ${sum("jobs")} · ลูกค้า ${sum("customers")} · รูป ${sum("photos")} · ที่เก็บไฟล์ ${fmtBytes(rows.reduce((a, r) => a + Number(r.storage?.bytes || 0), 0))} · รูปสำรอง ${fmtBytes(rows.reduce((a, r) => a + Number(r.photoBackup?.bytes || 0), 0))}`,
       ),
       h(
         "div",
@@ -281,6 +281,7 @@ async function renderGarages(body) {
                 "บัญชีผู้ใช้",
                 "รูป",
                 "ที่เก็บไฟล์",
+                "รูปสำรอง",
                 "ประวัติ",
                 "ใช้งานล่าสุด",
                 "",
@@ -311,6 +312,7 @@ async function renderGarages(body) {
                 h("td", { class: "num" }, r.members),
                 h("td", { class: "num" }, r.photos),
                 h("td", { class: "num" }, fmtBytes(r.storage?.bytes)),
+                h("td", { class: "num" }, fmtBytes(r.photoBackup?.bytes)),
                 h("td", { class: "num" }, r.history),
                 h("td", { class: "small" }, fmtDate(r.last_activity)),
                 h(
@@ -364,7 +366,56 @@ async function renderGarages(body) {
   );
 }
 
+// สถานะ/ขนาดการสำรองรูปของชุดสำรองหนึ่งชุด (รูปใหม่ที่เพิ่มรอบนี้ / ใช้ร่วมกับรอบก่อน)
+let pollTimer = null;
+function photoCell(s, garageId, run, api, reload) {
+  const p = s.photos;
+  if (!p) {
+    return h("span", { class: "muted" }, "ไม่มีรูปสำรอง (สำรองก่อนเริ่มสำรองรูป)");
+  }
+  if (p.status === "running") {
+    clearTimeout(pollTimer);
+    pollTimer = setTimeout(() => {
+      if (currentGarage === garageId) reload();
+    }, 3000);
+    return h("span", {}, `กำลังสำรองรูป… (${p.refs} รูป)`);
+  }
+  if (p.status === "done") {
+    return h(
+      "span",
+      {},
+      `รูปทั้งหมด ${p.refs} · ใหม่ ${p.newFiles} (+${fmtBytes(p.newBytes)}) · ใช้ร่วม ${p.reusedFiles}${p.missing ? ` · หาไม่พบ ${p.missing}` : ""}`,
+    );
+  }
+  return h(
+    "span",
+    {},
+    h(
+      "span",
+      { class: "muted" },
+      p.status === "failed" ? `ไม่สำเร็จ${p.error ? `: ${p.error}` : ""} ` : "ถูกขัดจังหวะ ",
+    ),
+    h(
+      "button",
+      {
+        class: "link",
+        onclick: (e) =>
+          run(
+            e.target,
+            async () => {
+              await api("snapshots.photos", { garageId, snapshotId: s.snapshot_id });
+              reload();
+            },
+            "เริ่มสำรองรูปต่อแล้ว",
+          ),
+      },
+      "สำรองรูปต่อ",
+    ),
+  );
+}
+
 async function renderGarage(body, garageId) {
+  clearTimeout(pollTimer);
   body.replaceChildren(h("p", { class: "muted" }, "กำลังโหลดข้อมูลอู่…"));
   const d = await run(null, () => api("garage.detail", { garageId }));
   if (!d) return;
@@ -590,9 +641,17 @@ async function renderGarage(body, garageId) {
       h(
         "tr",
         {},
-        ["เวอร์ชัน", "หมายเหตุ", "ใบงาน", "ลูกค้า", "ขนาด", "โดย", "เมื่อ", ""].map((t) =>
-          h("th", {}, t),
-        ),
+        [
+          "เวอร์ชัน",
+          "หมายเหตุ",
+          "ใบงาน",
+          "ลูกค้า",
+          "ขนาดข้อมูล",
+          "รูปสำรอง (รอบนี้)",
+          "โดย",
+          "เมื่อ",
+          "",
+        ].map((t) => h("th", {}, t)),
       ),
     ),
     h(
@@ -607,6 +666,11 @@ async function renderGarage(body, garageId) {
           h("td", { class: "num" }, s.job_count),
           h("td", { class: "num" }, s.customer_count),
           h("td", { class: "num" }, fmtBytes(s.bytes)),
+          h(
+            "td",
+            { class: "small" },
+            photoCell(s, garageId, run, api, () => reload()),
+          ),
           h("td", { class: "small" }, s.created_by_email),
           h("td", { class: "small" }, fmtDate(s.at)),
           h(
@@ -639,11 +703,17 @@ async function renderGarage(body, garageId) {
                   run(
                     e.target,
                     async () => {
-                      await api("snapshots.restore", {
+                      const out = await api("snapshots.restore", {
                         garageId,
                         snapshotId: s.snapshot_id,
                         confirm: typed,
                       });
+                      const p = out.photos;
+                      alert(
+                        p?.hasBackup
+                          ? `กู้คืนแล้ว · รูปที่กู้กลับเข้าที่เก็บ ${p.restored} รูป (มีอยู่แล้ว ${p.alreadyPresent} จากทั้งหมด ${p.total})`
+                          : "กู้คืนข้อมูลแล้ว (ชุดนี้สำรองก่อนมีการสำรองรูป จึงไม่มีรูปให้กู้)",
+                      );
                       reload();
                     },
                     "กู้คืนแล้ว",
@@ -964,6 +1034,44 @@ async function renderGarage(body, garageId) {
     h(
       "div",
       { class: "card" },
+      h("h2", {}, "จำนวนรูปสูงสุดต่อใบงาน"),
+      h(
+        "p",
+        { class: "muted small" },
+        "นับต่อใบงาน (ไม่ใช่ต่อทะเบียน) · เจ้าของอู่แก้เองได้ที่หน้าตั้งค่าของอู่ · จำกัดเฉพาะการเพิ่มรูป ไม่ลบรูปเดิมของใบงานที่เกินอยู่แล้ว",
+      ),
+      form(
+        [
+          {
+            name: "doc",
+            label: "รูปเอกสาร (ค่าเริ่มต้น 20)",
+            type: "number",
+            value: String(d.limits?.doc ?? 20),
+            required: true,
+          },
+          {
+            name: "damage",
+            label: "รูปความเสียหาย (ค่าเริ่มต้น 40)",
+            type: "number",
+            value: String(d.limits?.damage ?? 40),
+            required: true,
+          },
+        ],
+        (v, btn) =>
+          run(
+            btn,
+            async () => {
+              await api("limits.set", { garageId, doc: Number(v.doc), damage: Number(v.damage) });
+              reload();
+            },
+            "บันทึกจำนวนรูปแล้ว",
+          ),
+        "บันทึกจำนวนรูป",
+      ),
+    ),
+    h(
+      "div",
+      { class: "card" },
       h("h2", {}, "สำรองข้อมูลและเวอร์ชัน"),
       form(
         [{ name: "note", label: "หมายเหตุ (ไม่บังคับ)" }],
@@ -974,15 +1082,20 @@ async function renderGarage(body, garageId) {
               await api("snapshots.create", { garageId, note: v.note });
               reload();
             },
-            "สำรองข้อมูลแล้ว",
+            "สำรองข้อมูลแล้ว — กำลังสำรองรูปเบื้องหลัง",
           ),
         "สำรองตอนนี้",
       ),
       h("div", { class: "scroll" }, snapTable),
       h(
         "p",
+        { class: "small" },
+        `พื้นที่รูปสำรองของอู่นี้: ${fmtBytes(d.photoStore?.bytes)} (${d.photoStore?.files ?? 0} ไฟล์) — เก็บรูปละ 1 ชุด ไม่ว่าจะสำรองกี่รอบ`,
+      ),
+      h(
+        "p",
         { class: "muted small" },
-        "เก็บล่าสุด 20 ชุดต่ออู่ ไม่รวมไฟล์รูป (รูปอยู่ในที่เก็บไฟล์ของอู่)",
+        "เก็บล่าสุด 20 ชุดต่ออู่ · แต่ละรอบเก็บเฉพาะรูปใหม่ที่ยังไม่เคยสำรอง · ลบชุดเก่าแล้วรูปที่ชุดอื่นยังใช้อยู่จะไม่ถูกลบ · กู้คืนจะนำรูปที่หายกลับมาครบ",
       ),
     ),
     h(

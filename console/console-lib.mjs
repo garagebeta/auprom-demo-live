@@ -67,6 +67,13 @@ function slug(value) {
   return s;
 }
 
+function intRange(value, min, max, label) {
+  const n = typeof value === "number" ? value : Number(String(value ?? "").trim());
+  if (!Number.isInteger(n) || n < min || n > max)
+    throw new InputError(`${label}ต้องเป็นเลข ${min}–${max}`);
+  return n;
+}
+
 function isoDate(value, label) {
   const s = String(value ?? "").trim();
   const t = Date.parse(s);
@@ -130,6 +137,16 @@ export const ACTIONS = {
   "snapshots.create": (b) => ({
     garageId: uuid(b.garageId, "อู่"),
     note: str(b.note, 160, "หมายเหตุ"),
+  }),
+  "snapshots.photos": (b) => ({
+    garageId: uuid(b.garageId, "อู่"),
+    snapshotId: uuid(b.snapshotId, "ชุดสำรอง"),
+  }),
+  "limits.get": (b) => ({ garageId: uuid(b.garageId, "อู่") }),
+  "limits.set": (b) => ({
+    garageId: uuid(b.garageId, "อู่"),
+    doc: intRange(b.doc, 1, 500, "จำนวนรูปเอกสาร"),
+    damage: intRange(b.damage, 1, 500, "จำนวนรูปความเสียหาย"),
   }),
   "snapshots.download": (b) => ({
     garageId: uuid(b.garageId, "อู่"),

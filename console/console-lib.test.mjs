@@ -140,3 +140,15 @@ test("download names are safe", () => {
     "garage-snapshot-20261206010203.json",
   );
 });
+
+test("photo backup and photo limit actions validate their input", () => {
+  for (const a of ["snapshots.photos", "limits.get", "limits.set"]) assert.equal(Object.hasOwn(ACTIONS, a), true, a);
+  assert.deepEqual(ACTIONS["limits.set"]({ garageId: G, doc: "20", damage: 40 }), { garageId: G, doc: 20, damage: 40 });
+  for (const bad of [0, 501, -1, 1.5, "x", null]) {
+    assert.throws(() => ACTIONS["limits.set"]({ garageId: G, doc: bad, damage: 40 }), InputError, String(bad));
+    assert.throws(() => ACTIONS["limits.set"]({ garageId: G, doc: 20, damage: bad }), InputError, String(bad));
+  }
+  assert.throws(() => ACTIONS["limits.get"]({ garageId: "nope" }), InputError);
+  assert.throws(() => ACTIONS["snapshots.photos"]({ garageId: G, snapshotId: "nope" }), InputError);
+  assert.equal(ACTIONS["snapshots.photos"]({ garageId: G, snapshotId: G }).snapshotId, G);
+});

@@ -14,6 +14,13 @@ import { createHash } from "node:crypto";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
+import {
+  allPhotoBytes,
+  photoStats,
+  restorePhotos,
+  startPhotoBackup,
+  wipePhotoBackups,
+} from "./photo-backup.mjs";
 import { betterAuth } from "better-auth";
 import { APIError } from "better-auth/api";
 import { pgConnectOptions } from "../scripts/pg-ssl.mjs";
@@ -85,6 +92,30 @@ async function storageUsage() {
        from demo_objects where path like 'garages/%' group by 1`,
   );
   return new Map(r.rows.map((row) => [row.gid, { files: row.files, bytes: Number(row.bytes) }]));
+}
+
+/** รายการชุดสำรองของอู่ + สถานะ/ขนาดการสำรองรูปแต่ละชุด */
+async function snapshotsWithPhotos(run, garageId) {
+  const snapshots = await run(`select * from ${S}.platform_list_snapshots($1)`, [garageId]);
+  const stats = await photoStats(pool, garageId);
+  return {
+    snapshots: snapshots.map((row) => ({
+      ...row,
+      photos: stats.bySnapshot.get(row.snapshot_id) || null,
+    })),
+    photoStore: { files: stats.files, bytes: stats.bytes },
+  };
+}
+
+/** เตรียมงานสำรองรูปของชุดสำรอง (รหัสรูปที่ชุดนี้อ้างอิง + ชุดที่ต้องเก็บไว้) */
+async function photoBackupTask(run, garageId, snapshotId) {
+  const refs =
+    (await run(`select ${S}.platform_snapshot_media_refs($1, $2) as r`, [garageId, snapshotId]))[0]
+      ?.r || [];
+  const keep = (
+    await run(`select snapshot_id::text from ${S}.platform_list_snapshots($1)`, [garageId])
+  ).map((r) => r.snapshot_id);
+  return { garageId, snapshotId, refs, keep };
 }
 
 // ───────── ฐานข้อมูลในฐานะผู้ดูแล (RLS role + claims) ─────────
@@ -285,7 +316,12 @@ const HANDLERS = {
   async "garages.list"(run) {
     const rows = await run(`select * from ${S}.platform_garage_stats()`);
     const usage = await storageUsage();
-    return rows.map((r) => ({ ...r, storage: usage.get(r.garage_id) || { files: 0, bytes: 0 } }));
+    const backups = await allPhotoBytes(pool);
+    return rows.map((r) => ({
+      ...r,
+      storage: usage.get(r.garage_id) || { files: 0, bytes: 0 },
+      photoBackup: backups.get(r.garage_id) || { files: 0, bytes: 0 },
+    }));
   },
   async "garage.create"(run, i) {
     const rows = await run(`select ${S}.platform_create_garage($1, $2, $3)::text as id`, [
@@ -312,7 +348,10 @@ const HANDLERS = {
   },
   async "garage.delete"(run, i) {
     await run(`select ${S}.platform_delete_garage($1, $2)`, [i.garageId, i.confirm]);
-    return { ok: true, afterCommit: { wipePrefix: garagePrefix(i.garageId) } };
+    return {
+      ok: true,
+      afterCommit: { wipePrefix: garagePrefix(i.garageId), wipePhotoBackups: i.garageId },
+    };
   },
   async "garage.detail"(run, i) {
     const [garage] = await run(`select * from ${S}.platform_garage_stats() where garage_id = $1`, [
@@ -321,9 +360,17 @@ const HANDLERS = {
     if (!garage) throw new HttpError(404, "ไม่พบอู่");
     const branches = await run(`select * from ${S}.platform_list_branches($1)`, [i.garageId]);
     const members = await run(`select * from ${S}.platform_list_members($1)`, [i.garageId]);
-    const snapshots = await run(`select * from ${S}.platform_list_snapshots($1)`, [i.garageId]);
+    const { snapshots, photoStore } = await snapshotsWithPhotos(run, i.garageId);
     const usage = (await storageUsage()).get(i.garageId) || { files: 0, bytes: 0 };
-    return { garage: { ...garage, storage: usage }, branches, members, snapshots };
+    const limits = (await run(`select ${S}.platform_photo_limits($1) as l`, [i.garageId]))[0]?.l;
+    return {
+      garage: { ...garage, storage: usage },
+      branches,
+      members,
+      snapshots,
+      photoStore,
+      limits,
+    };
   },
   async "garage.export"(run, i) {
     const [g] = await run(`select slug from ${S}.platform_garage_stats() where garage_id = $1`, [
@@ -368,14 +415,40 @@ const HANDLERS = {
     };
   },
   async "snapshots.list"(run, i) {
-    return { snapshots: await run(`select * from ${S}.platform_list_snapshots($1)`, [i.garageId]) };
+    return snapshotsWithPhotos(run, i.garageId);
   },
   async "snapshots.create"(run, i) {
     const rows = await run(`select ${S}.platform_snapshot_garage($1, $2)::text as id`, [
       i.garageId,
       i.note,
     ]);
-    return { snapshotId: rows[0]?.id };
+    const snapshotId = rows[0]?.id;
+    // สำรองรูปต่อแบบเพิ่มทีละส่วน (เบื้องหลัง) — รูปที่มีในที่เก็บแล้วไม่เก็บซ้ำ
+    return {
+      snapshotId,
+      photos: "running",
+      afterCommit: { photoBackup: await photoBackupTask(run, i.garageId, snapshotId) },
+    };
+  },
+  async "snapshots.photos"(run, i) {
+    return {
+      ok: true,
+      photos: "running",
+      afterCommit: { photoBackup: await photoBackupTask(run, i.garageId, i.snapshotId) },
+    };
+  },
+  async "limits.get"(run, i) {
+    return {
+      limits: (await run(`select ${S}.platform_photo_limits($1) as l`, [i.garageId]))[0]?.l,
+    };
+  },
+  async "limits.set"(run, i) {
+    const rows = await run(`select ${S}.platform_set_photo_limits($1, $2, $3) as l`, [
+      i.garageId,
+      i.doc,
+      i.damage,
+    ]);
+    return { limits: rows[0]?.l };
   },
   async "snapshots.download"(run, i) {
     const [g] = await run(`select slug from ${S}.platform_garage_stats() where garage_id = $1`, [
@@ -388,12 +461,23 @@ const HANDLERS = {
     return { filename: downloadName(g?.slug, "snapshot"), doc: rows[0]?.doc };
   },
   async "snapshots.restore"(run, i) {
+    // ตรวจ slug ที่พิมพ์ยืนยันก่อนแตะข้อมูลใด ๆ (ฐานข้อมูลตรวจซ้ำอีกครั้ง)
+    const [g] = await run(`select slug from ${S}.platform_garage_stats() where garage_id = $1`, [
+      i.garageId,
+    ]);
+    if (!g) throw new HttpError(404, "ไม่พบอู่");
+    if (g.slug !== i.confirm) throw new HttpError(400, "พิมพ์ slug ของอู่ยืนยันไม่ตรง");
+    // 1) นำรูปที่หายไปกลับเข้าที่เก็บของอู่ก่อน (รูปที่ยังอยู่ไม่แตะ) 2) แล้วจึงกู้ข้อมูลใบงาน
+    const photos = await restorePhotos(pool, i.garageId, i.snapshotId);
     const rows = await run(`select ${S}.platform_restore_snapshot($1, $2, $3)::text as id`, [
       i.garageId,
       i.snapshotId,
       i.confirm,
     ]);
-    return { safetySnapshotId: rows[0]?.id };
+    const safetySnapshotId = rows[0]?.id;
+    // ชุดสำรองอัตโนมัติก่อนกู้ก็สำรองรูปด้วย (ย้อนกลับได้ครบ)
+    const task = safetySnapshotId ? await photoBackupTask(run, i.garageId, safetySnapshotId) : null;
+    return { safetySnapshotId, photos, afterCommit: task ? { photoBackup: task } : undefined };
   },
   async "devices.list"(run, i) {
     await run(`select 1 from ${S}.platform_list_branches($1) limit 1`, [i.garageId]);
@@ -548,6 +632,8 @@ async function afterCommit(task) {
   if (!task) return;
   if (task.wipePrefix)
     await pool.query("delete from demo_objects where path like $1", [`${task.wipePrefix}%`]);
+  if (task.wipePhotoBackups) await wipePhotoBackups(pool, task.wipePhotoBackups);
+  if (task.photoBackup) void startPhotoBackup(pool, task.photoBackup);
   if (task.endSessionsFor) {
     await pool.query(
       `delete from "session" where "userId" in (select id from "user" where lower(email) = $1)`,
