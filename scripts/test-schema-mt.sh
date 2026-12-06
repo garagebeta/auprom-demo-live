@@ -75,12 +75,12 @@ echo "== 1) ติดตั้ง (และรันซ้ำ) + โครง�
 q -c "create schema auprom_dev; create table auprom_dev.sentinel(x int); insert into auprom_dev.sentinel values (1);" >/dev/null
 file_ok "migration ติดตั้งได้" "$mig/20261205090000_auprom_mt_dev.sql"
 file_ok "migration รันซ้ำได้ (idempotent)" "$mig/20261205090000_auprom_mt_dev.sql"
-expect_eq "ทุกตารางมี garage_id (ยกเว้น app_users และ platform_admins ซึ่งเป็นตัวตนระดับแพลตฟอร์ม)" \
-  "select coalesce(string_agg(c.relname, ','), '') from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='$S' and c.relkind='r' and c.relname not in ('app_users','platform_admins') and not exists (select 1 from pg_attribute a where a.attrelid=c.oid and a.attname='garage_id' and a.attnotnull)" ""
-expect_eq "จำนวนตารางที่มี garage_id" \
-  "select count(*) from pg_class c join pg_namespace n on n.oid=c.relnamespace join pg_attribute a on a.attrelid=c.oid and a.attname='garage_id' where n.nspname='$S' and c.relkind='r'" "36"
+expect_eq "ทุกตารางมี garage_id (ยกเว้น app_users, platform_admins, platform_audit ซึ่งเป็นระดับแพลตฟอร์ม)" \
+  "select coalesce(string_agg(c.relname, ','), '') from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='$S' and c.relkind='r' and c.relname not in ('app_users','platform_admins','platform_audit') and not exists (select 1 from pg_attribute a where a.attrelid=c.oid and a.attname='garage_id' and a.attnotnull)" ""
+expect_eq "จำนวนตารางที่มี garage_id (รวม platform_snapshots)" \
+  "select count(*) from pg_class c join pg_namespace n on n.oid=c.relnamespace join pg_attribute a on a.attrelid=c.oid and a.attname='garage_id' where n.nspname='$S' and c.relkind='r'" "38"
 expect_eq "PK ทุกตาราง (ยกเว้น app_users, platform_admins) มี garage_id" \
-  "select coalesce(string_agg(c.relname, ','), '') from pg_constraint k join pg_class c on c.oid=k.conrelid join pg_namespace n on n.oid=c.relnamespace where n.nspname='$S' and k.contype='p' and c.relname not in ('app_users','platform_admins') and not exists (select 1 from pg_attribute a where a.attrelid=c.oid and a.attname='garage_id' and a.attnum = any(k.conkey))" ""
+  "select coalesce(string_agg(c.relname, ','), '') from pg_constraint k join pg_class c on c.oid=k.conrelid join pg_namespace n on n.oid=c.relnamespace where n.nspname='$S' and k.contype='p' and c.relname not in ('app_users','platform_admins','platform_audit') and not exists (select 1 from pg_attribute a where a.attrelid=c.oid and a.attname='garage_id' and a.attnum = any(k.conkey))" ""
 expect_eq "FK ระหว่างตารางข้อมูลอู่ทุกเส้นมี garage_id (อ้างข้ามอู่ไม่ได้)" \
   "select coalesce(string_agg(k.conname, ','), '') from pg_constraint k join pg_class c on c.oid=k.conrelid join pg_namespace n on n.oid=c.relnamespace join pg_class f on f.oid=k.confrelid where n.nspname='$S' and k.contype='f' and f.relname<>'app_users' and not exists (select 1 from pg_attribute a where a.attrelid=c.oid and a.attname='garage_id' and a.attnum = any(k.conkey))" ""
 expect_eq "ทุกตารางเปิด RLS" \
@@ -366,6 +366,76 @@ expect_fail "เจ้าของอู่ไม่แต่งตั้ง pla
 expect_fail "ถอน platform admin คนสุดท้ายไม่ได้" "select $S.revoke_platform_admin('padmin@example.test')" "อย่างน้อยหนึ่งคน"
 q -c "select $S.grant_platform_admin('padmin2@example.test', 'พีท (ทดสอบ)')" >/dev/null
 expect_ok "ถอน platform admin เมื่อยังมีคนอื่นได้" "select $S.revoke_platform_admin('padmin2@example.test')"
+
+echo "== 5d) คอนโซลผู้ดูแลแพลตฟอร์ม (เว็บ Developer แยก): ผู้ดูแลเท่านั้น, คุมได้ทุกอู่, บันทึก audit"
+for fn in "platform_garage_stats()" "platform_list_members('$GA')" "platform_read_history('$GA', now() - interval '10 years', now() + interval '1 day', 10)" "platform_export_garage('$GA')" "platform_read_audit(null, 10)" "platform_list_admins()" "platform_list_snapshots('$GA')"; do
+  expect_fail "เจ้าของอู่ (ไม่ใช่ผู้ดูแล) เรียก $fn ไม่ได้ แม้เป็นอู่ตัวเอง" "$(as_sql $OA $GA "select * from $S.$fn")" "เฉพาะผู้ดูแลแพลตฟอร์ม"
+done
+expect_fail "ผู้ไม่มีบัญชีเรียกคอนโซลไม่ได้" "$(as_sql $NOBODY - "select * from $S.platform_garage_stats()")" "เฉพาะผู้ดูแลแพลตฟอร์ม"
+expect_fail "ไม่มี claims เลย เรียกคอนโซลไม่ได้" "set role authenticated; select * from $S.platform_garage_stats()" "เฉพาะผู้ดูแลแพลตฟอร์ม"
+expect_fail "เจ้าของอู่เพิ่มสมาชิกผ่านคอนโซลไม่ได้" "$(as_sql $OA $GA "select $S.platform_set_member('$GA', 'x@example.test', 'owner')")" "เฉพาะผู้ดูแลแพลตฟอร์ม"
+expect_fail "เจ้าของอู่ลบอู่ผ่านคอนโซลไม่ได้" "$(as_sql $OA $GA "select $S.platform_delete_garage('$GA', 'garage-a')")" "เฉพาะผู้ดูแลแพลตฟอร์ม"
+expect_fail "เจ้าของอู่สร้างอู่ผ่านคอนโซลไม่ได้" "$(as_sql $OA $GA "select $S.platform_create_garage('owner-made', 'x', 'owner-a@example.test')")" "เฉพาะผู้ดูแลแพลตฟอร์ม"
+expect_fail "เสมียนเขียน audit เองไม่ได้ (platform_log)" "$(as_sql $ADV $GA "select $S.platform_log('x')")" "เฉพาะผู้ดูแลแพลตฟอร์ม"
+expect_eq "authenticated เรียก _platform_log ตรงไม่ได้ ; anon เรียก platform_* ไม่ได้" "select has_function_privilege('authenticated', '$S._platform_log(text, uuid, jsonb)', 'execute') or has_function_privilege('anon', '$S.platform_garage_stats()', 'execute') or has_function_privilege('anon', '$S.platform_delete_garage(uuid, text)', 'execute')" "f"
+expect_eq "authenticated เขียน platform_audit / platform_snapshots ตรงไม่ได้" "select has_table_privilege('authenticated', '$S.platform_audit', 'insert') or has_table_privilege('authenticated', '$S.platform_audit', 'update') or has_table_privilege('authenticated', '$S.platform_audit', 'delete') or has_table_privilege('authenticated', '$S.platform_snapshots', 'insert') or has_table_privilege('authenticated', '$S.platform_snapshots', 'delete')" "f"
+NG="$(val "select count(*) from $S.garages")"
+expect_eq "ผู้ดูแลเห็นทุกอู่ในสถิติ" "$(as_sql $PADM - "select count(*) from $S.platform_garage_stats()")" "$NG"
+expect_eq "สถิติจำนวนใบงาน/ลูกค้าของอู่ A ตรงกับตาราง" "$(as_sql $PADM - "select jobs||':'||customers from $S.platform_garage_stats() where garage_id='$GA'")" "$(val "select (select count(*) from $S.jobs where garage_id='$GA')||':'||(select count(*) from $S.customers where garage_id='$GA')")"
+expect_eq "อู่ A มาจาก import → from_legacy = t" "$(as_sql $PADM - "select from_legacy from $S.platform_garage_stats() where garage_id='$GA'")" "t"
+CG="$(q -tA -c "$(as_sql $PADM - "select $S.platform_create_garage('Console-Test', 'อู่ทดสอบคอนโซล', 'Console-Owner@Example.test')")" 2>&1 | tail -1)"
+[[ "$CG" =~ ^[0-9a-f-]{36}$ ]] && ok "ผู้ดูแลสร้างอู่ผ่านคอนโซลได้ (slug/อีเมลเป็นตัวเล็ก)" || bad "platform_create_garage" "$CG"
+expect_eq "อู่ใหม่ slug ตัวเล็ก + เจ้าของตามอีเมล" "select g.slug||':'||u.email from $S.garages g join $S.app_users u on u.user_id=g.owner_user_id where g.garage_id='$CG'" "console-test:console-owner@example.test"
+expect_eq "ผู้ดูแลไม่ได้สิทธิ์ในอู่ที่สร้างให้คนอื่น (ไม่ใช่สมาชิก)" "select count(*) from $S.memberships m join $S.app_users u using (user_id) where m.garage_id='$CG' and u.email='padmin@example.test'" "0"
+expect_eq "ผู้ดูแลอ่านตารางข้อมูลอู่ตรง ๆ ไม่ได้ (RLS เดิมยังคุม)" "$(as_sql $PADM "$CG" "select count(*) from $S.branches")" "0"
+expect_fail "อีเมลเจ้าของผิดรูปแบบ สร้างอู่ไม่ได้" "$(as_sql $PADM - "select $S.platform_create_garage('bad-owner', 'x', 'not-an-email')")" "อีเมลเจ้าของอู่ไม่ถูกต้อง"
+expect_ok "ผู้ดูแลแก้ชื่อ/slug/โทร/ที่อยู่/เลขภาษีอู่ได้" "$(as_sql $PADM - "select $S.platform_update_garage('$CG', 'อู่ทดสอบคอนโซล 2', 'console-test-2', '000-000-0000', 'ที่อยู่สมมติ', '0000000000000')")"
+expect_eq "ค่าใหม่ถูกบันทึก" "select name||'|'||slug||'|'||phone from $S.garages where garage_id='$CG'" "อู่ทดสอบคอนโซล 2|console-test-2|000-000-0000"
+expect_fail "slug ผิดรูปแบบแก้ไม่ได้" "$(as_sql $PADM - "select $S.platform_update_garage('$CG', 'x', 'BAD SLUG!', '', '', '')")" "slug_check"
+expect_fail "slug ซ้ำอู่อื่นไม่ได้" "$(as_sql $PADM - "select $S.platform_update_garage('$CG', 'x', 'garage-a', '', '', '')")" "garages_slug_key"
+expect_ok "ผู้ดูแลเพิ่มช่างให้อู่ใดก็ได้" "$(as_sql $PADM - "select $S.platform_set_member('$CG', 'Console-Mech@example.test', 'mechanic')")"
+expect_ok "ผู้ดูแลเปลี่ยนบทบาทเป็นผู้จัดการ" "$(as_sql $PADM - "select $S.platform_set_member('$CG', 'console-mech@example.test', 'manager')")"
+expect_eq "หนึ่งบัญชีหนึ่งบทบาทต่ออู่ (เปลี่ยน ไม่เพิ่มแถว)" "$(as_sql $PADM - "select string_agg(email||'='||role, ',' order by email) from $S.platform_list_members('$CG')")" "console-mech@example.test=manager,console-owner@example.test=owner"
+expect_ok "ผู้ดูแลตั้งเจ้าของเพิ่มได้ (เจ้าของอู่ทำเองไม่ได้)" "$(as_sql $PADM - "select $S.platform_set_member('$CG', 'console-mech@example.test', 'owner')")"
+expect_ok "เปลี่ยนกลับเป็นผู้จัดการได้ (ยังมีเจ้าของอีกคน)" "$(as_sql $PADM - "select $S.platform_set_member('$CG', 'console-mech@example.test', 'manager')")"
+expect_fail "ปิดเจ้าของคนสุดท้ายไม่ได้" "$(as_sql $PADM - "select $S.platform_set_member('$CG', 'console-owner@example.test', 'owner', null, false)")" "อย่างน้อยหนึ่งคน"
+expect_fail "ลบเจ้าของคนสุดท้ายไม่ได้" "$(as_sql $PADM - "select $S.platform_remove_member('$CG', 'console-owner@example.test')")" "อย่างน้อยหนึ่งคน"
+expect_fail "บทบาทผิดไม่ได้" "$(as_sql $PADM - "select $S.platform_set_member('$CG', 'z@example.test', 'boss')")" "บทบาทไม่ถูกต้อง"
+expect_fail "สาขาของอู่อื่นใช้ไม่ได้ (ข้ามอู่)" "$(as_sql $PADM - "select $S.platform_set_member('$CG', 'z@example.test', 'advisor', '$A2')")" "ไม่พบสาขา"
+expect_eq "ลบสมาชิกได้" "$(as_sql $PADM - "select $S.platform_remove_member('$CG', 'console-mech@example.test')")" "1"
+expect_fail "ลบซ้ำ = ไม่ได้เป็นสมาชิก" "$(as_sql $PADM - "select $S.platform_remove_member('$CG', 'console-mech@example.test')")" "ไม่ได้เป็นสมาชิก"
+expect_fail "รีเซ็ตการผูกบัญชีผู้ดูแลไม่ได้" "$(as_sql $PADM - "select $S.platform_reset_user_link('padmin@example.test')")" "ผู้ดูแลแพลตฟอร์ม"
+expect_ok "รีเซ็ตการผูกบัญชีพนักงานได้" "$(as_sql $PADM - "select $S.platform_reset_user_link('acc@example.test')")"
+expect_eq "auth_user_id ถูกล้าง" "select count(*) from $S.app_users where email='acc@example.test' and auth_user_id is null" "1"
+q -c "select $S.ensure_app_user('$ACC', 'acc@example.test')" >/dev/null
+expect_eq "ล็อกอินครั้งถัดไปผูกกลับตามอีเมล" "select auth_user_id from $S.app_users where email='acc@example.test'" "$ACC"
+expect_fail "สถานะผิดไม่ได้" "$(as_sql $PADM - "select $S.platform_set_garage_status('$CG', 'deleted')")" "สถานะไม่ถูกต้อง"
+expect_fail "ลบอู่ที่ยังเปิดอยู่ไม่ได้ (ต้องระงับก่อน)" "$(as_sql $PADM - "select $S.platform_delete_garage('$CG', 'console-test-2')")" "ต้องระงับ"
+q -c "update $S.app_users set auth_user_id='00000000-0000-4000-8000-0000000000c7' where email='console-owner@example.test'" >/dev/null
+expect_eq "ก่อนระงับ เจ้าของอู่ใหม่เข้าได้" "$(as_sql 00000000-0000-4000-8000-0000000000c7 "$CG" "select $S.has_access('$CG', null, '{owner}')")" "t"
+expect_ok "ระงับอู่ได้" "$(as_sql $PADM - "select $S.platform_set_garage_status('$CG', 'suspended')")"
+COWN=00000000-0000-4000-8000-0000000000c7
+q -c "update $S.app_users set auth_user_id='$COWN' where email='console-owner@example.test'" >/dev/null
+expect_eq "อู่ที่ถูกระงับ เจ้าของเข้าไม่ได้ (has_access = f)" "$(as_sql $COWN "$CG" "select $S.has_access('$CG', null, '{owner}')")" "f"
+expect_ok "เปิดอู่กลับได้" "$(as_sql $PADM - "select $S.platform_set_garage_status('$CG', 'active')")"
+SN1="$(q -tA -c "$(as_sql $PADM - "select $S.platform_snapshot_garage('$CG', 'ก่อนทดสอบ')")" | tail -1)"
+q -c "$(as_sql $PADM - "select $S.platform_snapshot_garage('$CG', '')")" >/dev/null
+expect_eq "ชุดสำรองตั้งชื่อเรียงเวอร์ชัน" "$(as_sql $PADM - "select string_agg(name, ',' order by name) from $S.platform_list_snapshots('$CG')")" "ERP 1.01,ERP 1.02"
+expect_fail "เจ้าของอู่ดาวน์โหลดชุดสำรองผ่านคอนโซลไม่ได้" "$(as_sql $OA $GA "select $S.platform_get_snapshot('$CG', '$SN1')")" "เฉพาะผู้ดูแลแพลตฟอร์ม"
+expect_eq "ผู้ดูแลดาวน์โหลดชุดสำรองได้ (มี shop)" "$(as_sql $PADM - "select ($S.platform_get_snapshot('$CG', '$SN1') -> 'shop' ->> 'name') is not null")" "t"
+expect_fail "กู้คืนต้องพิมพ์ slug ยืนยันให้ตรง" "$(as_sql $PADM - "select $S.platform_restore_snapshot('$CG', '$SN1', 'wrong')")" "ยืนยันไม่ตรง"
+expect_eq "ส่งออกอู่ A โดยผู้ดูแล: ใบงานครบ" "$(as_sql $PADM - "select jsonb_array_length($S.platform_export_garage('$GA') -> 'jobs')")" "$(val "select count(*) from $S.jobs where garage_id='$GA'")"
+expect_eq "ผู้ดูแลอ่านประวัติการแก้ไขของอู่ใดก็ได้ (JSON array)" "$(as_sql $PADM - "select jsonb_typeof($S.platform_read_history('$GA', now() - interval '10 years', now() + interval '1 day', 10))")" "array"
+expect_fail "ลบอู่ที่ย้ายมาจากระบบจริงไม่ได้ (แม้ระงับแล้ว)" "$(as_sql $PADM - "select $S.platform_set_garage_status('$GA', 'suspended'); select $S.platform_delete_garage('$GA', 'garage-a')")" "ระบบจริง"
+q -c "$(as_sql $PADM - "select $S.platform_set_garage_status('$GA', 'active')")" >/dev/null
+expect_fail "เสมียนตั้งโหมดกู้คืนเองแล้วบันทึกทั้งอู่ ก็ยังไม่ได้สิทธิ์ (ต้องเป็นผู้ดูแล)" "$(as_sql $VIEW $GA "select set_config('$S.platform_restore', '$GA', false); select $S.app_save_garage($S.app_export_garage('$GA'))")" "ไม่มีสิทธิ์บันทึก"
+expect_ok "ระงับแล้วลบอู่ทดสอบได้ (พิมพ์ slug)" "$(as_sql $PADM - "select $S.platform_set_garage_status('$CG', 'closed'); select $S.platform_delete_garage('$CG', 'console-test-2')")"
+expect_eq "อู่ถูกลบพร้อมข้อมูลทั้งหมด (สาขา/สมาชิก/ชุดสำรอง)" "select (select count(*) from $S.garages where garage_id='$CG')+(select count(*) from $S.branches where garage_id='$CG')+(select count(*) from $S.memberships where garage_id='$CG')+(select count(*) from $S.platform_snapshots where garage_id='$CG')" "0"
+expect_eq "audit ครบทุกการกระทำ และยังอยู่หลังลบอู่" "$(as_sql $PADM - "select string_agg(distinct a ->> 'action', ',' order by a ->> 'action') from jsonb_array_elements($S.platform_read_audit('$CG', 100)) a")" "garage.create,garage.delete,garage.status,garage.update,member.remove,member.set,snapshot.create,snapshot.download"
+expect_eq "audit บันทึกอีเมลผู้ทำ" "$(as_sql $PADM - "select count(*) from $S.platform_audit where garage_id='$CG' and actor_email <> 'padmin@example.test'")" "0"
+expect_eq "ผู้ใช้ทั่วไปเห็น platform_audit 0 แถว" "$(as_sql $ADV $GA "select count(*) from $S.platform_audit")" "0"
+expect_fail "ผู้ดูแลเองก็แก้ audit ไม่ได้" "$(as_sql $PADM - "delete from $S.platform_audit")" "permission denied"
+expect_eq "รายชื่อผู้ดูแลแพลตฟอร์ม" "$(as_sql $PADM - "select string_agg(email, ',') from $S.platform_list_admins()")" "padmin@example.test"
 q -c "update $S.app_users set disabled_at=now() where email='padmin@example.test'" >/dev/null
 expect_fail "แอดมินที่ถูกปิดบัญชีสร้างอู่ไม่ได้" "$(as_sql $PADM - "select $S.create_garage('disabled-admin-g', 'x')")" "ต้องล็อกอิน"
 q -c "update $S.app_users set disabled_at=null where email='padmin@example.test'" >/dev/null
@@ -627,6 +697,22 @@ asf "$SOWN" "$SG" "select $S.app_save_job(:'d'::jsonb)" "$tmp/mj.json" >/dev/nul
 expect_eq "บันทึกใบงานซ้ำ: ประวัติยังผูกใบเดิม (job_id คงที่)" "select job_id from $S.job_history where legacy_id='hm1'" "$MJID0"
 expect_eq "authenticated เรียกฟังก์ชันประวัติได้ ; anon/public ไม่ได้" "select has_function_privilege('authenticated', '$S.app_append_history(jsonb)', 'execute') and has_function_privilege('authenticated', '$S.app_read_history(timestamptz, timestamptz)', 'execute') and not has_function_privilege('anon', '$S.app_append_history(jsonb)', 'execute') and not has_function_privilege('anon', '$S.app_read_history(timestamptz, timestamptz)', 'execute')" "t"
 q -c "delete from $S.job_history where garage_id='$SG' and legacy_id in ('hm1','ho1','ho2','ha1')" >/dev/null
+
+# ── คอนโซล: สำรอง → แก้ → กู้คืน (อู่ที่มีข้อมูลจริงขนาดใหญ่) ──
+SSLUG="$(val "select slug from $S.garages where garage_id='$SG'")"
+q -c "select $S.ensure_app_user('$PADM', 'padmin@example.test'); select $S.grant_platform_admin('padmin@example.test', 'ทดสอบ')" >/dev/null
+SJ0="$(val "select md5(($S.app_export_garage('$SG') -> 'jobs')::text)")"
+SSN="$(q -tA -c "$(as_sql $PADM - "select $S.platform_snapshot_garage('$SG', 'ทดสอบกู้คืน')")" 2>&1 | tail -1)"
+[[ "$SSN" =~ ^[0-9a-f-]{36}$ ]] && ok "ผู้ดูแลสำรองอู่ขนาดใหญ่ได้" || bad "platform_snapshot_garage (shaped)" "$SSN"
+q -c "update $S.jobs set notes = notes || ' แก้ทดสอบ' where garage_id='$SG' and job_id = (select job_id from $S.jobs where garage_id='$SG' order by legacy_id limit 1)" >/dev/null
+expect_str "แก้ข้อมูลแล้ว export ไม่ตรงชุดสำรอง" "$( [ "$(val "select md5(($S.app_export_garage('$SG') -> 'jobs')::text)")" = "$SJ0" ] && echo same || echo diff)" "diff"
+SAFE="$(q -tA -c "$(as_sql $PADM - "select $S.platform_restore_snapshot('$SG', '$SSN', '$SSLUG')")" 2>&1 | tail -1)"
+[[ "$SAFE" =~ ^[0-9a-f-]{36}$ ]] && ok "ผู้ดูแลกู้คืนอู่จากชุดสำรองได้ (สำรองอัตโนมัติก่อนเขียนทับ)" || bad "platform_restore_snapshot" "$SAFE"
+expect_str "หลังกู้คืน ใบงานตรงกับชุดสำรองทุกไบต์" "$(val "select md5(($S.app_export_garage('$SG') -> 'jobs')::text)")" "$SJ0"
+expect_eq "ชุดสำรองอัตโนมัติก่อนกู้คืนถูกเก็บไว้" "select count(*) from $S.platform_snapshots where garage_id='$SG' and note like 'อัตโนมัติก่อนกู้คืน%'" "1"
+RLEFT="$(q -tA -c "$(as_sql $PADM "$SG" "select $S.platform_restore_snapshot('$SG', '$SSN', '$SSLUG') is not null; select 'flag=' || coalesce(current_setting('$S.platform_restore', true), '')")" 2>&1 | tail -1)"
+expect_str "โหมดกู้คืนไม่ค้างหลังจบ (ค่าในธุรกรรมถูกล้าง)" "$RLEFT" "flag="
+q -c "delete from $S.platform_snapshots where garage_id='$SG'" >/dev/null
 
 # ── undo_import ย้อนกลับอู่ที่ย้ายสำเร็จ ──
 SBATCH="$(val "select batch_id from $S.import_batches where garage_id='$SG'")"

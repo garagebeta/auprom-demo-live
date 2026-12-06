@@ -897,7 +897,7 @@ async function bindCreator<T extends { staffName: string; deviceId?: string }>(
 ): Promise<T> {
   const claimed = actor.staffName.trim();
   if (!claimed || !(creators ?? []).some((item) => item.trim() === claimed)) return actor;
-  const { trustedStaffName } = await import("@/lib/dev.server");
+  const { trustedStaffName } = await import("@/lib/device-seats.server");
   const staffName = await trustedStaffName(owner, actor.deviceId || "", claimed, creators ?? []);
   return { ...actor, staffName };
 }
@@ -1360,47 +1360,6 @@ export const cloudStatusFn = createServerFn({ method: "POST" })
       lastBackupAt: backups[0]?.savedAt ?? "",
       backups,
     };
-  });
-
-export const createBackupFn = createServerFn({ method: "POST" })
-  .middleware([authMiddleware])
-  .handler(async ({ context }) => {
-    const { ownerFromAuth, createGarageBackup } = await cloud();
-    const owner = await ownerFromAuth(ctx(context));
-    const backups = await createGarageBackup(owner);
-    return { ok: true as const, backups };
-  });
-
-export const restoreBackupFn = createServerFn({ method: "POST" })
-  .middleware([authMiddleware])
-  .validator((data: unknown) => z.object({ id: z.string().min(1) }).parse(data))
-  .handler(async ({ context, data }) => {
-    const { ownerFromAuth, restoreGarageBackup } = await cloud();
-    const owner = await ownerFromAuth(ctx(context));
-    const blob = await restoreGarageBackup(owner, data.id);
-    return {
-      shop: emptyShop(blob.shop),
-      customers: blob.customers.filter((c) => Boolean(c?.id)),
-      jobs: blob.jobs.flatMap((job) => {
-        const parsed = jobSchema.safeParse(job);
-        return parsed.success ? [parsed.data] : [];
-      }),
-      blacklist: (blob.blacklist ?? []).flatMap((row) => {
-        const parsed = blacklistSchema.safeParse(row);
-        return parsed.success ? [parsed.data] : [];
-      }),
-      savedAt: blob.savedAt,
-    };
-  });
-
-export const downloadBackupFn = createServerFn({ method: "POST" })
-  .middleware([authMiddleware])
-  .validator((data: unknown) => z.object({ id: z.string().min(1) }).parse(data))
-  .handler(async ({ context, data }) => {
-    const { ownerFromAuth, loadGarageBackup } = await cloud();
-    const owner = await ownerFromAuth(ctx(context));
-    const blob = await loadGarageBackup(owner, data.id);
-    return blob;
   });
 
 export const sampleGarage = {

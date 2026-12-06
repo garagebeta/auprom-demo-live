@@ -3,7 +3,7 @@
 // address of the live system appears anywhere in the repository (generated/vendor folders excluded).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { execSync } from "node:child_process";
 import { join, relative } from "node:path";
 
@@ -108,9 +108,8 @@ test("object storage is the database adapter (no network client)", () => {
   assert.match(core, /demo_objects/);
 });
 
-test("the developer page password and preview client secret are not built in", () => {
-  const dev = readFileSync(join(root, "src/lib/dev.server.ts"), "utf8");
-  assert.match(dev, /const DEV_PASSWORD = process\.env\.DEV_PASSWORD/);
+test("no developer password in the garage app, and the preview client secret is not built in", () => {
+  assert.equal(existsSync(join(root, "src/lib/dev.server.ts")), false);
   const preview = readFileSync(join(root, "src/lib/auth/preview.ts"), "utf8");
   assert.match(preview, /PREVIEW_CLIENT_SECRET = process\.env\./);
 });

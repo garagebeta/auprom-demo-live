@@ -1,6 +1,6 @@
 import { shopFolder, type ShopOwner } from "@/lib/garage-cloud.server";
 import { QC_STATUS_LABEL, STATUS_LABEL, TYPE_LABEL } from "@/lib/constants";
-import { clientIp } from "@/lib/dev.server";
+import { clientIp } from "@/lib/client-ip.server";
 import { baht } from "@/lib/format";
 import {
   bangkokMonth,

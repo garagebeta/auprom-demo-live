@@ -15,14 +15,12 @@ import { Route as AlbumsRouteImport } from './routes/albums'
 import { Route as BenzRouteImport } from './routes/benz'
 import { Route as BoardRouteImport } from './routes/board'
 import { Route as CustomersRouteImport } from './routes/customers'
-import { Route as DevRouteImport } from './routes/dev'
 import { Route as GaragesRouteImport } from './routes/garages'
 import { Route as HistoryRouteImport } from './routes/history'
 import { Route as IntakeRouteImport } from './routes/intake'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as QueueRouteImport } from './routes/queue'
 import { Route as ReportsRouteImport } from './routes/reports'
-import { Route as SampleRouteImport } from './routes/sample'
 import { Route as SettingsRouteImport } from './routes/settings'
 import { Route as SheetRouteImport } from './routes/sheet'
 import { Route as StockRouteImport } from './routes/stock'
@@ -63,11 +61,6 @@ const CustomersRoute = CustomersRouteImport.update({
   path: '/customers',
   getParentRoute: () => rootRouteImport,
 } as any)
-const DevRoute = DevRouteImport.update({
-  id: '/dev',
-  path: '/dev',
-  getParentRoute: () => rootRouteImport,
-} as any)
 const GaragesRoute = GaragesRouteImport.update({
   id: '/garages',
   path: '/garages',
@@ -96,11 +89,6 @@ const QueueRoute = QueueRouteImport.update({
 const ReportsRoute = ReportsRouteImport.update({
   id: '/reports',
   path: '/reports',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const SampleRoute = SampleRouteImport.update({
-  id: '/sample',
-  path: '/sample',
   getParentRoute: () => rootRouteImport,
 } as any)
 const SettingsRoute = SettingsRouteImport.update({
@@ -156,14 +144,12 @@ export interface FileRoutesByFullPath {
   '/benz': typeof BenzRoute
   '/board': typeof BoardRoute
   '/customers': typeof CustomersRoute
-  '/dev': typeof DevRoute
   '/garages': typeof GaragesRoute
   '/history': typeof HistoryRoute
   '/intake': typeof IntakeRoute
   '/login': typeof LoginRoute
   '/queue': typeof QueueRoute
   '/reports': typeof ReportsRoute
-  '/sample': typeof SampleRoute
   '/settings': typeof SettingsRoute
   '/sheet': typeof SheetRoute
   '/stock': typeof StockRoute
@@ -181,14 +167,12 @@ export interface FileRoutesByTo {
   '/benz': typeof BenzRoute
   '/board': typeof BoardRoute
   '/customers': typeof CustomersRoute
-  '/dev': typeof DevRoute
   '/garages': typeof GaragesRoute
   '/history': typeof HistoryRoute
   '/intake': typeof IntakeRoute
   '/login': typeof LoginRoute
   '/queue': typeof QueueRoute
   '/reports': typeof ReportsRoute
-  '/sample': typeof SampleRoute
   '/settings': typeof SettingsRoute
   '/sheet': typeof SheetRoute
   '/stock': typeof StockRoute
@@ -207,14 +191,12 @@ export interface FileRoutesById {
   '/benz': typeof BenzRoute
   '/board': typeof BoardRoute
   '/customers': typeof CustomersRoute
-  '/dev': typeof DevRoute
   '/garages': typeof GaragesRoute
   '/history': typeof HistoryRoute
   '/intake': typeof IntakeRoute
   '/login': typeof LoginRoute
   '/queue': typeof QueueRoute
   '/reports': typeof ReportsRoute
-  '/sample': typeof SampleRoute
   '/settings': typeof SettingsRoute
   '/sheet': typeof SheetRoute
   '/stock': typeof StockRoute
@@ -234,14 +216,12 @@ export interface FileRouteTypes {
     | '/benz'
     | '/board'
     | '/customers'
-    | '/dev'
     | '/garages'
     | '/history'
     | '/intake'
     | '/login'
     | '/queue'
     | '/reports'
-    | '/sample'
     | '/settings'
     | '/sheet'
     | '/stock'
@@ -259,14 +239,12 @@ export interface FileRouteTypes {
     | '/benz'
     | '/board'
     | '/customers'
-    | '/dev'
     | '/garages'
     | '/history'
     | '/intake'
     | '/login'
     | '/queue'
     | '/reports'
-    | '/sample'
     | '/settings'
     | '/sheet'
     | '/stock'
@@ -284,14 +262,12 @@ export interface FileRouteTypes {
     | '/benz'
     | '/board'
     | '/customers'
-    | '/dev'
     | '/garages'
     | '/history'
     | '/intake'
     | '/login'
     | '/queue'
     | '/reports'
-    | '/sample'
     | '/settings'
     | '/sheet'
     | '/stock'
@@ -310,14 +286,12 @@ export interface RootRouteChildren {
   BenzRoute: typeof BenzRoute
   BoardRoute: typeof BoardRoute
   CustomersRoute: typeof CustomersRoute
-  DevRoute: typeof DevRoute
   GaragesRoute: typeof GaragesRoute
   HistoryRoute: typeof HistoryRoute
   IntakeRoute: typeof IntakeRoute
   LoginRoute: typeof LoginRoute
   QueueRoute: typeof QueueRoute
   ReportsRoute: typeof ReportsRoute
-  SampleRoute: typeof SampleRoute
   SettingsRoute: typeof SettingsRoute
   SheetRoute: typeof SheetRoute
   StockRoute: typeof StockRoute
@@ -373,13 +347,6 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof CustomersRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/dev': {
-      id: '/dev'
-      path: '/dev'
-      fullPath: '/dev'
-      preLoaderRoute: typeof DevRouteImport
-      parentRoute: typeof rootRouteImport
-    }
     '/garages': {
       id: '/garages'
       path: '/garages'
@@ -420,13 +387,6 @@ declare module '@tanstack/react-router' {
       path: '/reports'
       fullPath: '/reports'
       preLoaderRoute: typeof ReportsRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/sample': {
-      id: '/sample'
-      path: '/sample'
-      fullPath: '/sample'
-      preLoaderRoute: typeof SampleRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/settings': {
@@ -502,14 +462,12 @@ const rootRouteChildren: RootRouteChildren = {
   BenzRoute: BenzRoute,
   BoardRoute: BoardRoute,
   CustomersRoute: CustomersRoute,
-  DevRoute: DevRoute,
   GaragesRoute: GaragesRoute,
   HistoryRoute: HistoryRoute,
   IntakeRoute: IntakeRoute,
   LoginRoute: LoginRoute,
   QueueRoute: QueueRoute,
   ReportsRoute: ReportsRoute,
-  SampleRoute: SampleRoute,
   SettingsRoute: SettingsRoute,
   SheetRoute: SheetRoute,
   StockRoute: StockRoute,

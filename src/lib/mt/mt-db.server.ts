@@ -137,19 +137,6 @@ export async function mtReadHistory(who: MtIdentity, garageId: string, from: str
   });
 }
 
-export async function mtCreateGarage(who: MtIdentity, input: { slug: string; name: string; ownerEmail: string | null }): Promise<GarageRef> {
-  return asUser(who, null, async (query, s) => {
-    const rows = await query<{ id: string }>(`select ${s}.create_garage($1, $2, 'HQ', 'สำนักงานใหญ่', $3)::text as id`, [
-      input.slug,
-      input.name,
-      input.ownerEmail,
-    ]);
-    const id = rows[0]?.id;
-    if (!id) throw new Error("สร้างอู่ไม่สำเร็จ");
-    return { garageId: id, slug: input.slug, name: input.name, status: "active" };
-  });
-}
-
 export type MtMember = { email: string; role: Role; branchId: string | null; active: boolean };
 export type MtBranch = { branchId: string; code: string; name: string; isMain: boolean; active: boolean };
 

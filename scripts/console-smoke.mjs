@@ -1,0 +1,214 @@
+#!/usr/bin/env node
+// ทดสอบคอนโซล Developer แบบครบวงจร (ใช้ได้ทั้งเครื่องและเว็บจริง) — ไม่พิมพ์รหัสผ่าน
+//   CONSOLE_URL  SMOKE_ADMIN_EMAIL  SMOKE_PW_FILE  [SMOKE_OTHER_EMAIL SMOKE_OTHER_PW_FILE]  [SMOKE_EXPECT_GARAGE=ชื่อย่ออู่ที่ต้องเห็น]
+// สร้างอู่ทดลอง (scratch) → แก้ชื่อ → ระงับ → เปิดใหม่ → เพิ่ม/เปลี่ยน/ลบสมาชิก → สำรอง → ส่งออก → ระงับ → ลบ (เก็บกวาด)
+import { readFileSync } from "node:fs";
+const base = (process.env.CONSOLE_URL || "").replace(/\/$/, "");
+const adminEmail = process.env.SMOKE_ADMIN_EMAIL;
+const pw = readFileSync(process.env.SMOKE_PW_FILE, "utf8").trim();
+let ok = 0,
+  bad = 0;
+const check = (name, cond, extra = "") => {
+  if (cond) {
+    ok++;
+    console.log(`  ✔ ${name}`);
+  } else {
+    bad++;
+    console.log(`  ✘ ${name} ${extra}`);
+  }
+};
+
+async function login(email, password) {
+  const r = await fetch(`${base}/api/auth/sign-in/email`, {
+    method: "POST",
+    headers: { "content-type": "application/json", origin: base },
+    body: JSON.stringify({ email, password }),
+  });
+  const cookie = (r.headers.getSetCookie?.() || []).map((c) => c.split(";")[0]).join("; ");
+  return { status: r.status, cookie };
+}
+async function act(cookie, action, data = {}, origin = base) {
+  const r = await fetch(`${base}/api/action`, {
+    method: "POST",
+    headers: { "content-type": "application/json", origin, cookie },
+    body: JSON.stringify({ action, ...data }),
+  });
+  return { status: r.status, body: await r.json().catch(() => ({})) };
+}
+
+const home = await fetch(`${base}/`);
+check("หน้าแรก noindex", /noindex/.test(home.headers.get("x-robots-tag") || ""));
+check("robots.txt Disallow", /Disallow: \//.test(await (await fetch(`${base}/robots.txt`)).text()));
+check("ไม่มี session → 401", (await act("", "garages.list")).status === 401);
+check(
+  "รหัสผิด → ไม่ได้ session",
+  (await login(adminEmail, "wrong-password-xyz")).cookie.includes("session_token") === false,
+);
+const signup = await fetch(`${base}/api/auth/sign-up/email`, {
+  method: "POST",
+  headers: { "content-type": "application/json", origin: base },
+  body: JSON.stringify({ email: "x@example.test", password: "x".repeat(20), name: "x" }),
+});
+check("สมัครบัญชีใหม่ไม่ได้", signup.status >= 400, String(signup.status));
+
+if (process.env.SMOKE_OTHER_EMAIL) {
+  const other = await login(
+    process.env.SMOKE_OTHER_EMAIL,
+    readFileSync(process.env.SMOKE_OTHER_PW_FILE, "utf8").trim(),
+  );
+  const tried = await act(other.cookie, "garages.list");
+  check(
+    "บัญชีที่ไม่ใช่ผู้ดูแลแพลตฟอร์มถูกปฏิเสธ",
+    tried.status === 401 || tried.status === 403,
+    `login=${other.status} act=${tried.status}`,
+  );
+}
+
+const { status, cookie } = await login(adminEmail, pw);
+check("ผู้ดูแลล็อกอินได้", status === 200 && cookie.includes("session_token"), String(status));
+const me = await fetch(`${base}/api/me`, { headers: { cookie } }).then((r) => r.json());
+check("/api/me = ผู้ดูแล", me?.email === adminEmail.toLowerCase());
+check(
+  "POST ข้ามโดเมน → 403",
+  (await act(cookie, "garages.list", {}, "https://evil.example")).status === 403,
+);
+const list = await act(cookie, "garages.list");
+check(
+  "รายการอู่",
+  list.status === 200 && Array.isArray(list.body.data),
+  JSON.stringify(list.body).slice(0, 200),
+);
+const garages = Array.isArray(list.body.data) ? list.body.data : [];
+console.log(
+  `  อู่ทั้งหมด ${garages.length}: ${garages.map((g) => `${g.slug}(${g.status}, ใบงาน ${g.jobs})`).join(", ")}`,
+);
+if (process.env.SMOKE_EXPECT_GARAGE)
+  check(
+    `เห็นอู่ ${process.env.SMOKE_EXPECT_GARAGE}`,
+    garages.some((g) => g.slug === process.env.SMOKE_EXPECT_GARAGE),
+  );
+
+const slug = `scratch-${Date.now().toString(36)}`;
+const created = await act(cookie, "garage.create", {
+  slug,
+  name: "อู่ทดลองคอนโซล",
+  ownerEmail: "scratch-owner@example.test",
+});
+const garageId = created.body.garageId;
+check("สร้างอู่ทดลอง", created.status === 200 && garageId, JSON.stringify(created.body));
+try {
+  check(
+    "แก้ชื่ออู่",
+    (
+      await act(cookie, "garage.update", {
+        garageId,
+        name: "อู่ทดลองคอนโซล (แก้)",
+        slug,
+        phone: "000",
+        address: "",
+        taxId: "",
+      })
+    ).status === 200,
+  );
+  check(
+    "ระงับอู่",
+    (await act(cookie, "garage.status", { garageId, status: "suspended" })).status === 200,
+  );
+  let d = await act(cookie, "garage.detail", { garageId });
+  check("สถานะ = suspended", d.body?.garage?.status === "suspended");
+  check(
+    "เปิดใช้งานอีกครั้ง",
+    (await act(cookie, "garage.status", { garageId, status: "active" })).status === 200,
+  );
+  check(
+    "ลบอู่ที่ active ไม่ได้",
+    (await act(cookie, "garage.delete", { garageId, confirm: slug })).status === 400,
+  );
+  check(
+    "เพิ่มสมาชิก",
+    (
+      await act(cookie, "members.set", {
+        garageId,
+        email: "scratch-mech@example.test",
+        role: "mechanic",
+        branchId: d.body.branches?.[0]?.branch_id ?? null,
+        active: true,
+      })
+    ).status === 200,
+  );
+  check(
+    "เปลี่ยนบทบาท",
+    (
+      await act(cookie, "members.set", {
+        garageId,
+        email: "scratch-mech@example.test",
+        role: "advisor",
+        branchId: d.body.branches?.[0]?.branch_id ?? null,
+        active: true,
+      })
+    ).status === 200,
+  );
+  d = await act(cookie, "garage.detail", { garageId });
+  const m = (d.body.members || []).find((x) => x.email === "scratch-mech@example.test");
+  check("บทบาทใหม่ = advisor", m?.role === "advisor", JSON.stringify(d.body.members));
+  const reset = await act(cookie, "members.reset", {
+    garageId,
+    email: "scratch-mech@example.test",
+  });
+  check("รีเซ็ตการเข้าถึง", reset.status === 200, JSON.stringify(reset));
+  check(
+    "ลบสมาชิก",
+    (await act(cookie, "members.remove", { garageId, email: "scratch-mech@example.test" }))
+      .status === 200,
+  );
+  const snap = await act(cookie, "snapshots.create", { garageId, note: "smoke" });
+  check("สำรองข้อมูล", snap.status === 200 && snap.body.snapshotId);
+  const exp = await act(cookie, "garage.export", { garageId });
+  check("ส่งออก JSON", exp.status === 200 && exp.body.doc && exp.body.filename?.startsWith(slug));
+  check(
+    "อ่านประวัติ",
+    (
+      await act(cookie, "history.read", {
+        garageId,
+        from: new Date(Date.now() - 86400000).toISOString(),
+        to: new Date(Date.now() + 60000).toISOString(),
+      })
+    ).status === 200,
+  );
+} finally {
+  await act(cookie, "garage.status", { garageId, status: "suspended" });
+  check(
+    "ต้องพิมพ์ชื่อย่อให้ตรงก่อนลบ",
+    (await act(cookie, "garage.delete", { garageId, confirm: "wrong" })).status === 400,
+  );
+  const del = await act(cookie, "garage.delete", { garageId, confirm: slug });
+  check("ลบอู่ทดลอง (เก็บกวาด)", del.status === 200, JSON.stringify(del.body));
+}
+const after = await act(cookie, "garages.list");
+check("อู่ทดลองหายแล้ว", !after.body.data.some((g) => g.garage_id === garageId));
+check("จำนวนอู่เท่าเดิม", after.body.data.length === garages.length);
+const audit = await act(cookie, "audit.read", {});
+const actions = (audit.body.entries || [])
+  .filter((e) => e.garageId === garageId || e.garageSlug === slug)
+  .map((e) => e.action);
+console.log(`  audit: ${[...new Set(actions)].join(", ")}`);
+check(
+  "audit ครบ",
+  [
+    "garage.create",
+    "garage.update",
+    "garage.status",
+    "member.set",
+    "member.remove",
+    "snapshot.create",
+    "garage.export",
+    "garage.delete",
+  ].every((a) => actions.includes(a)),
+  JSON.stringify(actions),
+);
+check(
+  "audit บันทึกการล็อกอิน",
+  (audit.body.entries || []).some((e) => e.action === "console.login"),
+);
+console.log(`ผล: ผ่าน ${ok} ไม่ผ่าน ${bad}`);
+process.exit(bad ? 1 : 0);

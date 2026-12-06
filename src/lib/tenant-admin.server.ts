@@ -3,16 +3,13 @@
  * เพิ่มพนักงานในอู่ตัวเอง (เจ้าของอู่)
  * กติกาเดียวกับ create_garage() / has_access() ใน migration ของ schema หลายอู่
  */
-import { randomUUID } from "node:crypto";
 import { getRequest, setCookie } from "@tanstack/react-start/server";
-import { storageCreate, storageDownload, storageUpload } from "@/lib/object-storage.server";
+import { storageDownload, storageUpload } from "@/lib/object-storage.server";
 import {
   assertCanAddStaff,
-  assertPlatformAdmin,
   garageCookieSetting,
   isPlatformAdmin,
   normalizeEmail,
-  normalizeSlug,
   parsePlatformAdmins,
   requestedGarageFrom,
   resolveActiveGarage,
@@ -26,7 +23,6 @@ import {
 import { identityFromAuth, loadTenantDirectory, tenantDirectoryPath, type AuthIdentity } from "@/lib/garage-cloud.server";
 import {
   mtAddBranch,
-  mtCreateGarage,
   mtEnabled,
   mtIsPlatformAdmin,
   mtListTeam,
@@ -128,50 +124,7 @@ async function writeDirectory(email: string, dir: TenantDirectory): Promise<void
   await storageUpload(tenantDirectoryPath(email), JSON.stringify(dir), "application/json");
 }
 
-/** สร้างอู่ใหม่ — เฉพาะผู้ดูแลแพลตฟอร์ม ; เจ้าของอู่คนแรกคืออีเมลที่ระบุ (ค่าเริ่มต้น = ผู้สร้าง) */
-export async function createGarage(
-  context: { userId: string; bearerToken?: string },
-  input: { slug: string; name: string; ownerEmail?: string },
-): Promise<GarageRef> {
-  const identity = await identityFromAuth(context);
-  if (mtEnabled()) {
-    if (!(await platformAdminFor(identity))) throw new TenantError("forbidden", "เฉพาะผู้ดูแลระบบเท่านั้นที่สร้างอู่ใหม่ได้");
-  } else {
-    assertPlatformAdmin(await loadPlatformAdmins(), identity.email);
-  }
-  const slug = normalizeSlug(input.slug);
-  if (!slug) throw new TenantError("forbidden", "ชื่อย่ออู่ต้องเป็น a-z 0-9 และ - เท่านั้น");
-  const name = input.name.trim();
-  if (!name) throw new TenantError("forbidden", "ต้องใส่ชื่ออู่");
-  const ownerEmail = normalizeEmail(input.ownerEmail ?? identity.email);
-  if (!ownerEmail) throw new TenantError("forbidden", "อีเมลเจ้าของอู่ไม่ถูกต้อง");
-  if (mtEnabled()) {
-    // create_garage() ในฐานข้อมูลตรวจผู้ดูแลแพลตฟอร์มซ้ำ และชื่อย่อซ้ำ = error (unique)
-    try {
-      return await mtCreateGarage({ userId: identity.userId, email: identity.email }, { slug, name, ownerEmail });
-    } catch (err) {
-      const code = (err as { code?: string }).code;
-      throw new TenantError("forbidden", code === "23505" ? "ชื่อย่ออู่นี้ถูกใช้แล้ว" : err instanceof Error ? err.message : "สร้างอู่ไม่สำเร็จ");
-    }
-  }
-  const ref: GarageRef = { garageId: randomUUID(), slug, name, status: "active" };
-  // จองชื่อย่อแบบ "สร้างได้ครั้งเดียว" — ซ้ำ = error ไม่ทับของเดิม
-  try {
-    await storageCreate(`tenancy/slugs/${slug}.txt`, ref.garageId, "text/plain");
-  } catch {
-    throw new TenantError("forbidden", "ชื่อย่ออู่นี้ถูกใช้แล้ว");
-  }
-  await storageUpload(
-    `tenancy/garages/${ref.garageId}.json`,
-    JSON.stringify({ ...ref, createdBy: identity.email, createdAt: new Date().toISOString() }),
-    "application/json",
-  );
-  await serialized(async () => {
-    const dir = await loadTenantDirectory(ownerEmail);
-    await writeDirectory(ownerEmail, withGarageMembership(dir, ref, { branchId: null, role: "owner", active: true }));
-  });
-  return ref;
-}
+/** สร้างอู่ใหม่ทำได้เฉพาะจากคอนโซลผู้ดูแลแพลตฟอร์ม (console/ — เว็บแยก) ผ่าน platform_create_garage ในฐานข้อมูล */
 
 /** เจ้าของอู่เพิ่มพนักงานในอู่ตัวเอง (ไม่ตั้ง owner เพิ่ม ไม่ข้ามไปอู่อื่น) */
 export async function addStaff(

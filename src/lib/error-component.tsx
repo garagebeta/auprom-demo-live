@@ -1,7 +1,5 @@
 import type { ErrorComponentProps } from "@tanstack/react-router";
 import { TriangleAlert } from "lucide-react";
-import { useEffect } from "react";
-import { recordBug } from "@/lib/dev-log";
 
 function errorMessage(error: unknown): string {
   if (error instanceof Error && error.message) return error.message;
@@ -10,11 +8,6 @@ function errorMessage(error: unknown): string {
 }
 
 export function AppErrorComponent({ error }: ErrorComponentProps) {
-  useEffect(() => {
-    const message = errorMessage(error);
-    const detail = error instanceof Error ? error.stack || "" : "";
-    recordBug({ kind: "error", message, detail });
-  }, [error]);
   return (
     <main className="grid min-h-dvh place-items-center bg-bg px-6 text-center text-foreground">
       <div className="grid max-w-md justify-items-center gap-3">

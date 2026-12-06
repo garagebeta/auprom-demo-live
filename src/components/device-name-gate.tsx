@@ -3,7 +3,7 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useCurrentUser } from "@/lib/auth/use-current-user";
-import { saveDeviceSeatFn } from "@/lib/dev";
+import { saveDeviceSeatFn } from "@/lib/device-seats";
 import {
   deviceClientId,
   deviceDisplayName,
@@ -41,7 +41,6 @@ export function DeviceNameGate() {
   const [open, setOpen] = useState(false);
   const [name, setName] = useState("");
   const [nick, setNick] = useState("");
-  const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
@@ -53,7 +52,6 @@ export function DeviceNameGate() {
       if (readDeviceLabel(accountId)) return;
       setName("");
       setNick("");
-      setPassword("");
       setOpen(true);
     };
     window.addEventListener(EDIT_EVENT, onEdit);
@@ -92,19 +90,13 @@ export function DeviceNameGate() {
               const picked = name.trim();
               if (!picked || busy) return;
               const creator = creators.includes(picked);
-              if (creator && !password.trim()) {
-                toast.error("ชื่อผู้สร้างต้องใส่รหัสเดียวกับเมนู Developer");
-                return;
-              }
               setBusy(true);
               void saveDeviceSeatFn({
-                data: { deviceId: deviceClientId(accountId), name: picked, nick, password },
+                data: { deviceId: deviceClientId(accountId), name: picked, nick },
               })
                 .then((result) => {
                   if (!result.ok) {
-                    if (result.reason === "needPassword") toast.error("ชื่อผู้สร้างต้องใส่รหัสเดียวกับเมนู Developer");
-                    else if (result.reason === "password") toast.error("รหัสไม่ถูกต้อง");
-                    else if (result.reason === "blocked") toast.error("ระงับชั่วคราว เพราะรหัสผิดหลายครั้ง");
+                    if (result.reason === "creatorOnly") toast.error("ชื่อผู้สร้างใช้ได้เฉพาะบัญชีผู้ดูแลแพลตฟอร์ม");
                     else if (result.reason === "locked-name" && result.seat) {
                       saveDeviceLabel(accountId, result.seat, true);
                       setOpen(false);
@@ -113,7 +105,6 @@ export function DeviceNameGate() {
                     return;
                   }
                   saveDeviceLabel(accountId, result.seat, true);
-                  setPassword("");
                   setOpen(false);
                   toast.success("จำชื่อเครื่องนี้แล้ว");
                 })
@@ -158,15 +149,11 @@ export function DeviceNameGate() {
               <Input value={nick} onChange={(event) => setNick(event.target.value)} />
             </label>
             {creators.includes(name) ? (
-              <label className="grid gap-1 text-sm">
-                รหัสผู้สร้าง
-                <Input type="password" autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} />
-                <span className="text-xs text-muted">ผู้สร้างเอ และผู้สร้างบี ต้องใช้รหัสเดียวกับเมนู Developer จึงจะได้สิทธิ์ผู้สร้าง</span>
-              </label>
+              <p className="text-xs text-muted">ชื่อผู้สร้างใช้ได้เฉพาะบัญชีผู้ดูแลแพลตฟอร์มที่ล็อกอินอยู่</p>
             ) : null}
             <p className="text-xs text-muted">บันทึกแล้วชื่อนี้ล็อกกับเครื่อง เปลี่ยนเองไม่ได้</p>
             <div className="flex flex-wrap gap-2">
-              <Button type="submit" disabled={busy || !name.trim() || (creators.includes(name) && !password.trim())}>
+              <Button type="submit" disabled={busy || !name.trim()}>
                 {busy ? "กำลังบันทึก" : "บันทึกชื่อเครื่องนี้"}
               </Button>
               <Button

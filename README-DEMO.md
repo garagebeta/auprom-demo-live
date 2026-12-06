@@ -16,8 +16,26 @@ Source: the live Grok Build project export of 2 Dec 2026, sanitized for a public
 - Start: `npm start`
 - Env: `NITRO_PRESET=node-server`, `AUPROM_DEMO_EMAIL_AUTH=1`, `DEMO_TEST_CODES=1`,
   `BETTER_AUTH_URL=https://<service>.onrender.com`, `NODE_VERSION=22`.
-  Optional: `BETTER_AUTH_SECRET` (otherwise generated per boot), `DEV_PASSWORD` (Developer / รหัสผู้สร้าง; ถ้าตั้งไว้ใช้ค่านั้น. ในโหมด DB หรือเว็บล็อกถ้าไม่ตั้ง จะเทียบกับรหัสล็อกอินของเจ้าของอู่หรือผู้ดูแลแพลตฟอร์ม),
+  Optional: `BETTER_AUTH_SECRET` (otherwise generated per boot),
   `DATABASE_URL` (otherwise ephemeral PGlite — data resets on each deploy/restart).
+
+## คอนโซล Developer (เว็บแยก `console/`)
+
+แอปอู่**ไม่มี**เมนู/หน้า/endpoint Developer และไม่มีรหัสปลดล็อกแล้ว (`scripts/no-developer-in-garage-app.test.mjs` คุมไว้)
+งานผู้ดูแลทั้งหมดย้ายไปเว็บแยก `console/server.mjs` (Node http + Better Auth ล้วน ไม่ผ่าน Vite) — deploy เป็นบริการแยกบน Render (free)
+
+- Build: `npm ci` · Start: `npm run console:start`
+- Env: `NODE_VERSION=22`, `DATABASE_URL` (ฐานเดียวกับเว็บสาธิต), `BETTER_AUTH_SECRET` (≥32 ตัว, **คนละค่า**กับเว็บอู่),
+  `BETTER_AUTH_URL=https://<console>.onrender.com`, `MT_SCHEMA`, `MT_RLS_ROLE`, `DEMO_APP_SCHEMA`,
+  `CONSOLE_ADMIN_EMAILS` (อีเมลที่อนุญาต คั่นด้วยช่องว่าง/จุลภาค ; ว่าง = ไม่มีใครเข้าได้), ไม่บังคับ `XAI_API_KEY` (คำแนะนำ AI)
+- เข้าได้เมื่อ **ทั้ง** อยู่ใน `CONSOLE_ADMIN_EMAILS` **และ** เป็น `platform_admins` ในฐานข้อมูล — ตรวจทั้งตอนสร้าง session, ทุกคำขอ,
+  และในฟังก์ชัน `platform_*` ทุกตัว (SECURITY DEFINER + `_platform_guard`) ; สมัครบัญชีใหม่ไม่ได้ ; ล็อกอินผิดจำกัด 5 ครั้ง/5 นาที
+- ทุกคำสั่งบันทึกลง `platform_audit` (อยู่ต่อแม้ลบอู่) ; ล็อกอินพลาดเก็บใน `console/login-failures.json` (อีเมลถูกปิดบางส่วน)
+- คุมทุกอู่: สถิติ, สร้างอู่, แก้ชื่อ/slug/ข้อมูล, ระงับ/เปิดใช้, สมาชิก+บทบาท+สาขา, รีเซ็ตการเข้าใช้, ประวัติการแก้ไข,
+  สำรอง (snapshot ล่าสุด 20 ชุด) / ดาวน์โหลด / กู้คืน (สำรองอัตโนมัติก่อนกู้), ส่งออก JSON, เครื่อง/การเข้าใช้, คำขอสมัคร,
+  ลบอู่ (ต้องระงับก่อน + พิมพ์ slug ; อู่ที่ย้ายจากระบบเดิมลบไม่ได้)
+- ทดสอบครบวงจร: `CONSOLE_URL=… SMOKE_ADMIN_EMAIL=… SMOKE_PW_FILE=<600 file> node scripts/console-smoke.mjs`
+  (สร้างอู่ทดลอง → แก้ → ระงับ → เปิด → สมาชิก → สำรอง → ส่งออก → ลบทิ้ง)
 
 ## Checks
 

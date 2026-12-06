@@ -620,12 +620,6 @@ async function writeBlob(
   if (mtEnabled()) assertOwnerCanSaveJob(owner);
   else assertOwnerCanWrite(owner);
   await ensureGarageBucket();
-  try {
-    const { stampSystemVersion } = await import("@/lib/dev.server");
-    await stampSystemVersion(owner);
-  } catch {
-    /* เซฟงานสำคัญกว่าการประทับเวอร์ชัน */
-  }
   const extracted = externalizeBlob(blob);
   for (const [id, body] of extracted.files) {
     await storageUpload(mediaObjectPath(owner.ownerKey, id), body, "text/plain");

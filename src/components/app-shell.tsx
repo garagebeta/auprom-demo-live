@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
 import { Link, useRouterState } from "@tanstack/react-router";
 import {
   CalendarClock,
@@ -6,7 +6,6 @@ import {
   Cloud,
   Images,
   LayoutDashboard,
-  Bug,
   Plus,
   Settings,
   Sheet as SheetIcon,
@@ -26,8 +25,7 @@ import { QueueAlerts } from "@/components/queue-alerts";
 import { QcAlertPopup } from "@/components/qc-alert-popup";
 import { DeviceNameButton, DeviceNameGate } from "@/components/device-name-gate";
 import { LocalPhotoBadge, OwnerShopReport } from "@/components/shop-notices";
-import { installBugCapture, readBugs } from "@/lib/dev-log";
-import { recordAccessFn, loadDeviceSeatFn, saveDeviceSeatFn } from "@/lib/dev";
+import { recordAccessFn, loadDeviceSeatFn, saveDeviceSeatFn } from "@/lib/device-seats";
 import { clearDeviceLabel, deviceClientId, deviceDisplayName, markDeviceSeatChecked, readDeviceLabel, saveDeviceLabel, subscribeDeviceLabel } from "@/lib/device-label";
 
 const SIDE_NAV: Array<{
@@ -108,15 +106,6 @@ export function AppShell({ children }: { children: ReactNode }) {
   const shop = useGarage((s) => s.shop);
   const cloudNote = useGarage((s) => s.cloudNote);
   const user = useCurrentUser();
-  const [bugCount, setBugCount] = useState(0);
-
-  useEffect(() => {
-    installBugCapture();
-    const refresh = () => setBugCount(readBugs().length);
-    refresh();
-    window.addEventListener("ouprom-bugs", refresh);
-    return () => window.removeEventListener("ouprom-bugs", refresh);
-  }, []);
 
   useEffect(() => {
     if (!user) return;
@@ -140,9 +129,9 @@ export function AppShell({ children }: { children: ReactNode }) {
           const local = readDeviceLabel(user.id);
           if (local?.name) {
             const saved = await saveDeviceSeatFn({
-              data: { deviceId, name: local.name, nick: local.nick, password: "" },
+              data: { deviceId, name: local.name, nick: local.nick },
             });
-            if (!stop && !saved.ok && saved.reason === "needPassword") clearDeviceLabel(user.id);
+            if (!stop && !saved.ok && saved.reason === "creatorOnly") clearDeviceLabel(user.id);
             if (!stop && !saved.ok && saved.reason === "locked-name" && saved.seat) {
               saveDeviceLabel(user.id, { name: saved.seat.name, nick: saved.seat.nick || "" }, true);
             }
@@ -198,13 +187,6 @@ export function AppShell({ children }: { children: ReactNode }) {
             <Settings className="size-5" />
             <span className="dock-tip">ตั้งค่าอู่</span>
           </Link>
-          <Link to="/dev" className={cn("head-icon", navActive("/dev", pathname) && "is-active")} aria-label="Developer">
-            <Bug className="size-5" />
-            {bugCount > 0 ? (
-              <span className="absolute top-1 right-1 size-2 rounded-full bg-danger" />
-            ) : null}
-            <span className="dock-tip">Developer</span>
-          </Link>
           <div className="max-w-[9.5rem] overflow-hidden">
             <UserButton />
           </div>
@@ -228,7 +210,6 @@ export function AppShell({ children }: { children: ReactNode }) {
             pathname === "/albums" ||
             pathname === "/sheet" ||
             pathname === "/history" ||
-            pathname === "/dev" ||
             pathname === "/stock"
               ? "max-w-none px-3 md:px-5"
               : "max-w-6xl px-4 md:px-8",

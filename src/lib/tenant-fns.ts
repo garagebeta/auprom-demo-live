@@ -24,14 +24,6 @@ export const chooseGarageFn = createServerFn({ method: "POST" })
   .validator((data: unknown) => z.object({ garageId: z.string().uuid() }).parse(data))
   .handler(async ({ context, data }) => (await admin()).chooseGarage(ctx(context), data.garageId));
 
-/** สร้างอู่ใหม่: เฉพาะผู้ดูแลแพลตฟอร์ม (ตรวจฝั่งเซิร์ฟเวอร์ ไม่ใช่แค่ซ่อนปุ่ม) */
-export const createGarageFn = createServerFn({ method: "POST" })
-  .middleware([authMiddleware])
-  .validator((data: unknown) =>
-    z.object({ slug: z.string().min(1).max(40), name: z.string().min(1).max(120), ownerEmail: z.string().max(200).optional() }).parse(data),
-  )
-  .handler(async ({ context, data }) => (await admin()).createGarage(ctx(context), data));
-
 export const addStaffFn = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
   .validator((data: unknown) =>

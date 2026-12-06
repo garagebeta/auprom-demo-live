@@ -29,7 +29,7 @@ test("every read that leaves the server is redacted; internal read-modify-write 
   // the raw loaders are not exported
   assert.doesNotMatch(src, /export (async )?function (loadGarageBlobRaw|loadGarageBackupRaw)/);
   // nothing outside this file reads the blob without the guard
-  const others = ["garage.ts", "dev.server.ts", "drive.server.ts"].map((f) =>
+  const others = ["garage.ts", "device-seats.server.ts", "drive.server.ts"].map((f) =>
     readFileSync(new URL(`../src/lib/${f}`, import.meta.url), "utf8"),
   );
   for (const code of others) assert.doesNotMatch(code, /loadGarageBlobRaw|loadGarageBackupRaw/);
@@ -41,14 +41,11 @@ test("media and backups live under the per-garage folder for multi-garage keys",
   assert.match(src, /`\$\{shopFolder\(ownerKey\)\}\/backups\.json`/);
 });
 
-test("garage creation is reachable only through the platform-admin check", () => {
+test("garage creation is not reachable from the garage app (console only)", () => {
   const admin = readFileSync(new URL("../src/lib/tenant-admin.server.ts", import.meta.url), "utf8");
-  const create = admin.slice(admin.indexOf("export async function createGarage("));
-  const firstAssert = create.indexOf("assertPlatformAdmin(");
-  const firstWrite = create.indexOf("storageCreate(");
-  assert.ok(firstAssert > 0 && firstWrite > firstAssert, "assertPlatformAdmin must run before anything is written");
   const fns = readFileSync(new URL("../src/lib/tenant-fns.ts", import.meta.url), "utf8");
-  assert.equal((fns.match(/createGarage\(/g) ?? []).length, 1);
+  assert.doesNotMatch(admin, /export async function createGarage\(/);
+  assert.doesNotMatch(fns, /createGarage/);
 });
 
 test("the app's redirect to the garage picker matches the server's refusal messages", () => {

@@ -6,7 +6,7 @@ import { Card } from "@/components/ui/card";
 import { Field } from "@/components/ui/label";
 import { Input, NativeSelect } from "@/components/ui/input";
 import { clearCachedAccess } from "@/lib/access";
-import { addBranchFn, addStaffFn, chooseGarageFn, createGarageFn, listMyGaragesFn, listTeamFn } from "@/lib/tenant-fns";
+import { addBranchFn, addStaffFn, chooseGarageFn, listMyGaragesFn, listTeamFn } from "@/lib/tenant-fns";
 import { ROLES, type Role } from "@/lib/tenant/tenant";
 import type { GaragePicker, TeamView } from "@/lib/tenant-admin.server";
 
@@ -29,9 +29,6 @@ function GaragesPage() {
   const navigate = useNavigate();
   const [picker, setPicker] = useState<GaragePicker | null>(null);
   const [busy, setBusy] = useState(false);
-  const [slug, setSlug] = useState("");
-  const [name, setName] = useState("");
-  const [ownerEmail, setOwnerEmail] = useState("");
   const [staffEmail, setStaffEmail] = useState("");
   const [staffRole, setStaffRole] = useState<Role>("advisor");
   const [staffBranch, setStaffBranch] = useState("");
@@ -106,23 +103,6 @@ function GaragesPage() {
     }
   }
 
-  async function create(event: FormEvent) {
-    event.preventDefault();
-    setBusy(true);
-    try {
-      const ref = await createGarageFn({ data: { slug, name, ownerEmail: ownerEmail || undefined } });
-      toast.success(`สร้างอู่ ${ref.name} แล้ว`);
-      setSlug("");
-      setName("");
-      setOwnerEmail("");
-      setPicker(await listMyGaragesFn());
-    } catch (err) {
-      toast.error(err instanceof Error && err.message ? err.message : "สร้างอู่ไม่สำเร็จ");
-    } finally {
-      setBusy(false);
-    }
-  }
-
   async function addStaff(event: FormEvent) {
     event.preventDefault();
     if (!picker?.activeGarageId) return;
@@ -149,7 +129,6 @@ function GaragesPage() {
         <h1 className="font-display text-2xl font-semibold">อู่ของคุณ</h1>
         <p className="text-sm text-muted">บัญชีนี้ใช้งานแบบอู่เดียว ไม่ต้องเลือกอู่</p>
         <Button onClick={() => void navigate({ to: "/" })}>เข้าใช้งาน</Button>
-        {picker.platformAdmin ? <CreateForm {...{ slug, setSlug, name, setName, ownerEmail, setOwnerEmail, busy, create }} /> : null}
       </Card>
     );
   }
@@ -223,23 +202,7 @@ function GaragesPage() {
           <p className="text-xs text-muted">เพิ่มสาขาได้เฉพาะเจ้าของ ผู้จัดการ และผู้สร้างระบบ (ตรวจโดยฐานข้อมูล)</p>
         </Card>
       ) : null}
-      {picker.platformAdmin ? <Card className="p-4"><CreateForm {...{ slug, setSlug, name, setName, ownerEmail, setOwnerEmail, busy, create }} /></Card> : null}
     </div>
-  );
-}
-
-function CreateForm(props: {
-  slug: string; setSlug: (v: string) => void; name: string; setName: (v: string) => void;
-  ownerEmail: string; setOwnerEmail: (v: string) => void; busy: boolean; create: (e: FormEvent) => void;
-}) {
-  return (
-    <form className="grid gap-3 sm:grid-cols-3" onSubmit={props.create}>
-      <h2 className="font-display font-semibold sm:col-span-3">สร้างอู่ใหม่ (ผู้ดูแลระบบเท่านั้น)</h2>
-      <Field label="ชื่ออู่"><Input value={props.name} onChange={(e) => props.setName(e.target.value)} required /></Field>
-      <Field label="ชื่อย่อ (a-z 0-9 -)"><Input value={props.slug} onChange={(e) => props.setSlug(e.target.value)} required /></Field>
-      <Field label="อีเมลเจ้าของอู่"><Input value={props.ownerEmail} onChange={(e) => props.setOwnerEmail(e.target.value)} placeholder="ว่าง = ตัวเอง" /></Field>
-      <div className="sm:col-span-3"><Button type="submit" disabled={props.busy}>สร้างอู่</Button></div>
-    </form>
   );
 }
 

@@ -160,7 +160,7 @@ function SettingsPage() {
         <p className="text-sm text-muted">
           {cloudOk === false
             ? "ยังเชื่อมคลาวด์ไม่สำเร็จ"
-            : "งานถูกเซฟบนคลาวด์อัตโนมัติ การสำรองและกู้คืนย้ายไปเมนู Developer แล้ว"}
+            : "งานถูกเซฟบนคลาวด์อัตโนมัติ การสำรองและกู้คืนทำได้จากคอนโซลผู้ดูแลระบบ (เว็บแยก) เท่านั้น"}
         </p>
         {cloudMeta ? <p className="text-xs text-muted">{cloudMeta}</p> : null}
       </Card>
@@ -204,7 +204,7 @@ function SettingsPage() {
               names={creators}
               onChange={setCreators}
               statusOf={() => "ผู้สร้าง"}
-              hint="ผู้สร้างเอ และผู้สร้างบี เป็นผู้สร้างระบบ ต้องใส่รหัส Developer จึงเข้าเมนูนี้และใช้ได้ทุกอย่าง ยังไม่เอาไปล็อกคนอื่น"
+              hint="ผู้สร้างเอ และผู้สร้างบี เป็นผู้สร้างระบบ ชื่อนี้ผูกกับเครื่องได้เฉพาะบัญชีผู้ดูแลแพลตฟอร์ม"
             />
             <StaffListEditor
               title="เจ้าของ"

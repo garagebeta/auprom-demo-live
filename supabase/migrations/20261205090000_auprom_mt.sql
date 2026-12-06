@@ -726,6 +726,40 @@ create table if not exists auprom_mt.import_batches (
   unique (batch_id)
 );
 
+-- ───────── คอนโซลผู้ดูแลแพลตฟอร์ม (เว็บ Developer แยก) ─────────
+-- บันทึกทุกการกระทำของผู้ดูแลแพลตฟอร์ม (ใคร/เมื่อไร/ทำอะไร/อู่ไหน) — เขียนผ่านฟังก์ชัน platform_* เท่านั้น
+-- ไม่มี FK ไปที่ garages: บันทึกยังอยู่แม้อู่ถูกลบ (ระดับแพลตฟอร์ม เหมือน platform_admins จึงไม่มี garage_id not null)
+create table if not exists auprom_mt.platform_audit (
+  audit_id      bigint generated always as identity primary key,
+  actor_user_id uuid,
+  actor_email   text not null default '',
+  action        text not null check (btrim(action) <> ''),
+  garage_id     uuid,
+  garage_slug   text not null default '',
+  detail        jsonb not null default '{}'::jsonb,
+  ip            text not null default '',
+  at            timestamptz not null default now()
+);
+create index if not exists auprom_mt_platform_audit_at_idx on auprom_mt.platform_audit (at desc);
+create index if not exists auprom_mt_platform_audit_garage_idx on auprom_mt.platform_audit (garage_id, at desc);
+
+-- สำรองข้อมูลทั้งอู่ (เวอร์ชัน) ที่ผู้ดูแลกดสร้างจากคอนโซล — กู้คืนได้ (ต้องพิมพ์ slug ยืนยัน)
+create table if not exists auprom_mt.platform_snapshots (
+  garage_id        uuid not null references auprom_mt.garages (garage_id) on delete cascade,
+  snapshot_id      uuid not null default gen_random_uuid(),
+  name             text not null,
+  note             text not null default '',
+  doc              jsonb not null,
+  job_count        integer not null default 0,
+  customer_count   integer not null default 0,
+  bytes            bigint not null default 0,
+  created_by       uuid,
+  created_by_email text not null default '',
+  at               timestamptz not null default now(),
+  primary key (garage_id, snapshot_id)
+);
+create index if not exists auprom_mt_platform_snapshots_at_idx on auprom_mt.platform_snapshots (garage_id, at desc);
+
 -- คอลัมน์ที่เพิ่มหลังรอบแรก: CREATE TABLE IF NOT EXISTS ไม่เติมคอลัมน์ในตารางที่มีอยู่แล้ว จึงใส่ ADD COLUMN ไว้ตรงนี้ (รันซ้ำได้)
 alter table auprom_mt.claims add column if not exists position integer not null default 0;
 alter table auprom_mt.job_qc_items add column if not exists legacy_id text;
@@ -865,12 +899,18 @@ end $$;
 -- ระงับ/เปิด/ปิดอู่ (ไม่ลบข้อมูล)
 create or replace function auprom_mt.platform_set_garage_status(p_garage uuid, p_status text) returns void
 language plpgsql security definer set search_path = pg_catalog, auprom_mt as $$
+declare prev text;
 begin
   if not auprom_mt.is_platform_admin() then
     raise exception 'เฉพาะผู้ดูแลแพลตฟอร์ม' using errcode = '42501';
   end if;
-  update auprom_mt.garages set status = p_status where garage_id = p_garage;
+  if p_status is null or p_status not in ('active', 'suspended', 'closed') then raise exception 'สถานะไม่ถูกต้อง'; end if;
+  select status into prev from auprom_mt.garages where garage_id = p_garage for update;
   if not found then raise exception 'ไม่พบอู่ %', p_garage; end if;
+  update auprom_mt.garages set status = p_status where garage_id = p_garage;
+  if prev is distinct from p_status then
+    perform auprom_mt._platform_log('garage.status', p_garage, jsonb_build_object('before', prev, 'after', p_status));
+  end if;
 end $$;
 
 -- ใช้ฝั่งเซิร์ฟเวอร์เท่านั้น (service_role)
@@ -1046,6 +1086,8 @@ begin
     ['notification_settings', format('(user_id is null and auprom_mt.has_access(garage_id, null, %s)) or (user_id = auprom_mt.current_user_id() and auprom_mt.has_access(garage_id, null, %s))', r_read, r_read),
                                                                                               format('(user_id is null and auprom_mt.has_access(garage_id, null, %s)) or (user_id = auprom_mt.current_user_id() and auprom_mt.has_access(garage_id, null, %s))', r_admin, r_staff)],
     ['platform_admins',   'auprom_mt.is_platform_admin()',                                   'false'],
+    ['platform_audit',    'auprom_mt.is_platform_admin()',                                   'false'],
+    ['platform_snapshots', 'auprom_mt.is_platform_admin()',                                  'false'],
     ['app_users',         'user_id = auprom_mt.current_user_id() or auprom_mt.shares_garage(user_id)', 'user_id = auprom_mt.current_user_id()']
   ];
   for i in 1 .. array_length(spec, 1) loop
@@ -2010,7 +2052,7 @@ begin
   if g is null then raise exception 'ยังไม่ได้เลือกอู่' using errcode = '42501'; end if;
   select branch_id into b from auprom_mt.branches where garage_id = g and is_main;
   -- ต้องเป็นบทบาทที่เห็นใบงานทั้งอู่ (ช่าง/ผู้รับเหมาเห็นเฉพาะงานตัวเอง ถ้าบันทึกทั้งก้อนจะลบงานอื่น จึงห้าม ; viewer อ่านอย่างเดียว)
-  if b is null or not auprom_mt.has_access(g, b, '{owner,manager,creator,accountant,advisor,qc_inspector}'::text[]) then
+  if b is null or not (auprom_mt.has_access(g, b, '{owner,manager,creator,accountant,advisor,qc_inspector}'::text[]) or auprom_mt._platform_restoring(g)) then
     raise exception 'ไม่มีสิทธิ์บันทึกข้อมูลอู่นี้' using errcode = '42501';
   end if;
   if jsonb_typeof(p_doc) is distinct from 'object' or jsonb_typeof(p_doc -> 'shop') is distinct from 'object' then
@@ -2020,8 +2062,8 @@ begin
   if coalesce(p_expected_saved_at, '') <> '' and p_expected_saved_at <> auprom_mt._iso(stamp) then
     raise exception 'ข้อมูลถูกแก้จากอีกเครื่องแล้ว โหลดใหม่ก่อนบันทึก' using errcode = '40001';
   end if;
-  can_stock := auprom_mt.has_access(g, b, '{owner,manager,advisor}'::text[]);
-  can_admin := auprom_mt.has_access(g, b, '{owner,manager,creator}'::text[]);
+  can_stock := auprom_mt.has_access(g, b, '{owner,manager,advisor}'::text[]) or auprom_mt._platform_restoring(g);
+  can_admin := auprom_mt.has_access(g, b, '{owner,manager,creator}'::text[]) or auprom_mt._platform_restoring(g);
   if not can_admin then
     -- ไม่ใช่ admin: ตั้งค่าอู่ / รายชื่อพนักงาน / รายการอ้างอิง คงค่าเดิม
     p_doc := jsonb_set(p_doc, '{shop}', auprom_mt.app_export_garage(g) -> 'shop');
@@ -2272,6 +2314,321 @@ begin
   ), '[]'::jsonb);
 end $$;
 
+-- ───────── คอนโซลผู้ดูแลแพลตฟอร์ม: ฟังก์ชัน (เว็บ Developer แยก) ─────────
+-- ทุกฟังก์ชัน platform_* : security definer, ตรวจ is_platform_admin() ของผู้เรียก (จาก claims) ก่อนทำอะไร,
+-- บันทึก platform_audit ทุกครั้งที่เปลี่ยนข้อมูลหรือดึงข้อมูลทั้งอู่ออก ; ผู้ใช้ทั่วไป/เจ้าของอู่เรียกแล้วถูกปฏิเสธ (42501)
+create or replace function auprom_mt._platform_guard() returns uuid
+language plpgsql stable security definer set search_path = pg_catalog, auprom_mt as $$
+declare uid uuid := auprom_mt.current_user_id();
+begin
+  if uid is null or not auprom_mt.is_platform_admin() then
+    raise exception 'เฉพาะผู้ดูแลแพลตฟอร์ม (คอนโซล Developer)' using errcode = '42501';
+  end if;
+  return uid;
+end $$;
+
+-- โหมดกู้คืนจากคอนโซล: เปิดได้เฉพาะในธุรกรรมของ platform_restore_snapshot (ค่า = garage id) และผู้เรียกต้องเป็นผู้ดูแลแพลตฟอร์ม
+create or replace function auprom_mt._platform_restoring(g uuid) returns boolean
+language sql stable security definer set search_path = pg_catalog, auprom_mt as $$
+  select g is not null
+     and coalesce(current_setting('auprom_mt.platform_restore', true), '') = g::text
+     and auprom_mt.is_platform_admin()
+$$;
+
+create or replace function auprom_mt._platform_log(p_action text, p_garage uuid, p_detail jsonb default '{}'::jsonb) returns void
+language plpgsql security definer set search_path = pg_catalog, auprom_mt as $$
+declare uid uuid := auprom_mt.current_user_id();
+begin
+  insert into auprom_mt.platform_audit (actor_user_id, actor_email, action, garage_id, garage_slug, detail, ip)
+  values (uid,
+          coalesce((select email from auprom_mt.app_users where user_id = uid), ''),
+          left(btrim(p_action), 80),
+          p_garage,
+          coalesce((select slug from auprom_mt.garages where garage_id = p_garage), ''),
+          coalesce(p_detail, '{}'::jsonb),
+          left(coalesce(current_setting('app.client_ip', true), ''), 64));
+end $$;
+
+-- บันทึกการกระทำที่เกิดนอกฐานข้อมูลนี้ (เช่น ล็อกอินคอนโซล, แก้ชื่อเครื่อง) — ผู้ดูแลเท่านั้น
+create or replace function auprom_mt.platform_log(p_action text, p_garage uuid default null, p_detail jsonb default '{}'::jsonb) returns void
+language plpgsql security definer set search_path = pg_catalog, auprom_mt as $$
+begin
+  perform auprom_mt._platform_guard();
+  if coalesce(btrim(p_action), '') = '' then raise exception 'ต้องระบุการกระทำ'; end if;
+  perform auprom_mt._platform_log('console.' || left(btrim(p_action), 60), p_garage, p_detail);
+end $$;
+
+-- รายชื่ออู่ทั้งหมด + สถิติ (นับเท่านั้น ไม่มีข้อมูลลูกค้า)
+create or replace function auprom_mt.platform_garage_stats()
+returns table (garage_id uuid, slug text, name text, status text, phone text, address text, tax_id text, owner_email text,
+               created_at timestamptz, updated_at timestamptz, jobs bigint, customers bigint, staff bigint, members bigint,
+               branches bigint, photos bigint, media_files bigint, media_bytes bigint, history bigint, snapshots bigint,
+               last_activity timestamptz, from_legacy boolean)
+language plpgsql stable security definer set search_path = pg_catalog, auprom_mt as $$
+begin
+  perform auprom_mt._platform_guard();
+  return query
+  select ga.garage_id, ga.slug, ga.name, ga.status, ga.phone, ga.address, ga.tax_id, u.email, ga.created_at, ga.updated_at,
+         (select count(*) from auprom_mt.jobs x where x.garage_id = ga.garage_id),
+         (select count(*) from auprom_mt.customers x where x.garage_id = ga.garage_id),
+         (select count(*) from auprom_mt.staff x where x.garage_id = ga.garage_id and x.active),
+         (select count(*) from auprom_mt.memberships x where x.garage_id = ga.garage_id and x.active),
+         (select count(*) from auprom_mt.branches x where x.garage_id = ga.garage_id),
+         (select count(*) from auprom_mt.job_photos x where x.garage_id = ga.garage_id),
+         (select count(*) from auprom_mt.media x where x.garage_id = ga.garage_id),
+         (select coalesce(sum(x.bytes), 0)::bigint from auprom_mt.media x where x.garage_id = ga.garage_id),
+         (select count(*) from auprom_mt.job_history x where x.garage_id = ga.garage_id),
+         (select count(*) from auprom_mt.platform_snapshots x where x.garage_id = ga.garage_id),
+         greatest(ga.updated_at,
+                  (select max(x.updated_at) from auprom_mt.jobs x where x.garage_id = ga.garage_id),
+                  (select max(x.at) from auprom_mt.job_history x where x.garage_id = ga.garage_id)),
+         ga.legacy_owner_key is not null
+  from auprom_mt.garages ga left join auprom_mt.app_users u on u.user_id = ga.owner_user_id
+  order by ga.created_at;
+end $$;
+
+create or replace function auprom_mt.platform_create_garage(p_slug text, p_name text, p_owner_email text,
+  p_branch_code text default 'HQ', p_branch_name text default 'สำนักงานใหญ่') returns uuid
+language plpgsql security definer set search_path = pg_catalog, auprom_mt as $$
+declare g uuid; e text := lower(btrim(coalesce(p_owner_email, '')));
+begin
+  perform auprom_mt._platform_guard();
+  if e !~ '^[^@\s]+@[^@\s]+\.[^@\s]+$' then raise exception 'อีเมลเจ้าของอู่ไม่ถูกต้อง'; end if;
+  if coalesce(btrim(p_name), '') = '' then raise exception 'ต้องมีชื่ออู่'; end if;
+  g := auprom_mt.create_garage(lower(btrim(p_slug)), btrim(p_name), coalesce(nullif(btrim(p_branch_code), ''), 'HQ'),
+                                 coalesce(nullif(btrim(p_branch_name), ''), 'สำนักงานใหญ่'), e);
+  perform auprom_mt._platform_log('garage.create', g, jsonb_build_object('slug', lower(btrim(p_slug)), 'name', btrim(p_name), 'owner', e));
+  return g;
+end $$;
+
+create or replace function auprom_mt.platform_update_garage(p_garage uuid, p_name text, p_slug text, p_phone text, p_address text, p_tax_id text) returns void
+language plpgsql security definer set search_path = pg_catalog, auprom_mt as $$
+declare before jsonb; after jsonb;
+begin
+  perform auprom_mt._platform_guard();
+  select jsonb_build_object('name', name, 'slug', slug, 'phone', phone, 'address', address, 'tax_id', tax_id) into before
+    from auprom_mt.garages where garage_id = p_garage for update;
+  if before is null then raise exception 'ไม่พบอู่'; end if;
+  if coalesce(btrim(p_name), '') = '' then raise exception 'ต้องมีชื่ออู่'; end if;
+  update auprom_mt.garages
+     set name = btrim(p_name), slug = lower(btrim(p_slug)), phone = btrim(coalesce(p_phone, '')),
+         address = btrim(coalesce(p_address, '')), tax_id = btrim(coalesce(p_tax_id, ''))
+   where garage_id = p_garage;
+  select jsonb_build_object('name', name, 'slug', slug, 'phone', phone, 'address', address, 'tax_id', tax_id) into after
+    from auprom_mt.garages where garage_id = p_garage;
+  if after is distinct from before then
+    perform auprom_mt._platform_log('garage.update', p_garage, jsonb_build_object('before', before, 'after', after));
+  end if;
+end $$;
+
+create or replace function auprom_mt.platform_list_branches(p_garage uuid)
+returns table (branch_id uuid, code text, name text, is_main boolean, active boolean)
+language plpgsql stable security definer set search_path = pg_catalog, auprom_mt as $$
+begin
+  perform auprom_mt._platform_guard();
+  return query select b.branch_id, b.code, b.name, b.is_main, b.active from auprom_mt.branches b
+                where b.garage_id = p_garage order by b.is_main desc, b.code;
+end $$;
+
+create or replace function auprom_mt.platform_list_members(p_garage uuid)
+returns table (membership_id uuid, email text, display_name text, role text, branch_id uuid, branch_code text, active boolean,
+               has_login boolean, disabled boolean, created_at timestamptz)
+language plpgsql stable security definer set search_path = pg_catalog, auprom_mt as $$
+begin
+  perform auprom_mt._platform_guard();
+  return query
+  select m.membership_id, u.email, u.display_name, m.role, m.branch_id, b.code, m.active, u.auth_user_id is not null, u.disabled_at is not null, m.created_at
+    from auprom_mt.memberships m
+    join auprom_mt.app_users u on u.user_id = m.user_id
+    left join auprom_mt.branches b on b.garage_id = m.garage_id and b.branch_id = m.branch_id
+   where m.garage_id = p_garage
+   order by m.role = 'owner' desc, u.email, m.role;
+end $$;
+
+-- เพิ่ม/เปลี่ยนบทบาท/เปิดปิดสมาชิกของอู่ใดก็ได้ (รวมเจ้าของอู่) — หนึ่งบัญชีหนึ่งบทบาทต่ออู่ ; อู่ต้องมีเจ้าของอย่างน้อยหนึ่งคน (trigger)
+create or replace function auprom_mt.platform_set_member(p_garage uuid, p_email text, p_role text, p_branch uuid default null, p_active boolean default true)
+returns uuid language plpgsql security definer set search_path = pg_catalog, auprom_mt as $$
+declare uid uuid; e text := lower(btrim(coalesce(p_email, ''))); mid uuid; before jsonb; br uuid := p_branch;
+begin
+  perform auprom_mt._platform_guard();
+  if not exists (select 1 from auprom_mt.garages where garage_id = p_garage) then raise exception 'ไม่พบอู่'; end if;
+  if e !~ '^[^@\s]+@[^@\s]+\.[^@\s]+$' then raise exception 'อีเมลไม่ถูกต้อง'; end if;
+  if p_role is null or p_role not in ('owner','manager','creator','accountant','advisor','qc_inspector','mechanic','contractor','viewer') then
+    raise exception 'บทบาทไม่ถูกต้อง';
+  end if;
+  if p_role = 'owner' then br := null; end if;
+  if br is not null and not exists (select 1 from auprom_mt.branches where garage_id = p_garage and branch_id = br) then
+    raise exception 'ไม่พบสาขา';
+  end if;
+  insert into auprom_mt.app_users (email) values (e) on conflict (email) do update set email = excluded.email returning user_id into uid;
+  select membership_id, jsonb_build_object('role', role, 'branch_id', branch_id, 'active', active) into mid, before
+    from auprom_mt.memberships where garage_id = p_garage and user_id = uid order by role = 'owner' desc limit 1;
+  if mid is null then
+    insert into auprom_mt.memberships (garage_id, user_id, role, branch_id, active, invited_by)
+    values (p_garage, uid, p_role, br, coalesce(p_active, true), auprom_mt.current_user_id()) returning membership_id into mid;
+  else
+    update auprom_mt.memberships set role = p_role, branch_id = br, active = coalesce(p_active, true)
+     where garage_id = p_garage and membership_id = mid;
+    delete from auprom_mt.memberships where garage_id = p_garage and user_id = uid and membership_id <> mid;
+  end if;
+  perform auprom_mt._platform_log('member.set', p_garage, jsonb_build_object('email', e, 'before', before,
+    'after', jsonb_build_object('role', p_role, 'branch_id', br, 'active', coalesce(p_active, true))));
+  return mid;
+end $$;
+
+create or replace function auprom_mt.platform_remove_member(p_garage uuid, p_email text) returns integer
+language plpgsql security definer set search_path = pg_catalog, auprom_mt as $$
+declare uid uuid; n integer; e text := lower(btrim(coalesce(p_email, '')));
+begin
+  perform auprom_mt._platform_guard();
+  select user_id into uid from auprom_mt.app_users where email = e;
+  if uid is null then raise exception 'ไม่พบบัญชีนี้'; end if;
+  delete from auprom_mt.memberships where garage_id = p_garage and user_id = uid;
+  get diagnostics n = row_count;
+  if n = 0 then raise exception 'บัญชีนี้ไม่ได้เป็นสมาชิกอู่นี้'; end if;
+  perform auprom_mt._platform_log('member.remove', p_garage, jsonb_build_object('email', e, 'rows', n));
+  return n;
+end $$;
+
+-- รีเซ็ตการผูกบัญชี: ล้าง auth_user_id (ล็อกอินครั้งถัดไปผูกใหม่ตามอีเมลที่ยืนยันแล้ว) — ไม่แตะรหัสผ่าน ; ผู้ดูแลแพลตฟอร์มรีเซ็ตตัวเองไม่ได้
+create or replace function auprom_mt.platform_reset_user_link(p_email text) returns void
+language plpgsql security definer set search_path = pg_catalog, auprom_mt as $$
+declare uid uuid; e text := lower(btrim(coalesce(p_email, '')));
+begin
+  perform auprom_mt._platform_guard();
+  select user_id into uid from auprom_mt.app_users where email = e;
+  if uid is null then raise exception 'ไม่พบบัญชีนี้'; end if;
+  if exists (select 1 from auprom_mt.platform_admins where user_id = uid) then
+    raise exception 'บัญชีผู้ดูแลแพลตฟอร์มรีเซ็ตจากคอนโซลไม่ได้';
+  end if;
+  update auprom_mt.app_users set auth_user_id = null where user_id = uid;
+  perform auprom_mt._platform_log('member.reset_link', null, jsonb_build_object('email', e));
+end $$;
+
+create or replace function auprom_mt.platform_read_history(p_garage uuid, p_from timestamptz, p_to timestamptz, p_limit integer default 500) returns jsonb
+language plpgsql stable security definer set search_path = pg_catalog, auprom_mt as $$
+begin
+  perform auprom_mt._platform_guard();
+  return coalesce((
+    select jsonb_agg(jsonb_build_object('id', coalesce(h.legacy_id, h.entry_id::text), 'at', auprom_mt._iso(h.at), 'jobNo', h.job_no,
+                                        'plate', h.plate, 'action', h.action, 'actor', h.actor, 'changes', h.changes) order by h.at desc)
+      from (select * from auprom_mt.job_history x
+             where x.garage_id = p_garage and x.at >= p_from and x.at < p_to
+             order by x.at desc limit greatest(1, least(coalesce(p_limit, 500), 2000))) h), '[]'::jsonb);
+end $$;
+
+create or replace function auprom_mt.platform_read_audit(p_garage uuid default null, p_limit integer default 200) returns jsonb
+language plpgsql stable security definer set search_path = pg_catalog, auprom_mt as $$
+begin
+  perform auprom_mt._platform_guard();
+  return coalesce((
+    select jsonb_agg(jsonb_build_object('id', a.audit_id, 'at', auprom_mt._iso(a.at), 'actor', a.actor_email, 'action', a.action,
+                                        'garageId', a.garage_id, 'garageSlug', a.garage_slug, 'detail', a.detail, 'ip', a.ip) order by a.audit_id desc)
+      from (select * from auprom_mt.platform_audit x where p_garage is null or x.garage_id = p_garage
+             order by x.audit_id desc limit greatest(1, least(coalesce(p_limit, 200), 1000))) a), '[]'::jsonb);
+end $$;
+
+create or replace function auprom_mt.platform_list_admins()
+returns table (email text, note text, granted_at timestamptz, has_login boolean)
+language plpgsql stable security definer set search_path = pg_catalog, auprom_mt as $$
+begin
+  perform auprom_mt._platform_guard();
+  return query select u.email, p.note, p.granted_at, u.auth_user_id is not null
+                 from auprom_mt.platform_admins p join auprom_mt.app_users u on u.user_id = p.user_id order by p.granted_at;
+end $$;
+
+-- ส่งออกทั้งอู่ (รูปแบบ garage.json เดิมของแอป) — ผู้ดูแลอ่านได้ทุกอู่ ; บันทึก audit
+create or replace function auprom_mt.platform_export_garage(p_garage uuid) returns jsonb
+language plpgsql security definer set search_path = pg_catalog, auprom_mt as $$
+declare doc jsonb;
+begin
+  perform auprom_mt._platform_guard();
+  if not exists (select 1 from auprom_mt.garages where garage_id = p_garage) then raise exception 'ไม่พบอู่'; end if;
+  doc := auprom_mt.app_export_garage(p_garage);
+  perform auprom_mt._platform_log('garage.export', p_garage, jsonb_build_object('bytes', octet_length(doc::text)));
+  return doc;
+end $$;
+
+create or replace function auprom_mt.platform_snapshot_garage(p_garage uuid, p_note text default '') returns uuid
+language plpgsql security definer set search_path = pg_catalog, auprom_mt as $$
+declare doc jsonb; sid uuid; n integer; uid uuid;
+begin
+  uid := auprom_mt._platform_guard();
+  if not exists (select 1 from auprom_mt.garages where garage_id = p_garage) then raise exception 'ไม่พบอู่'; end if;
+  doc := auprom_mt.app_export_garage(p_garage);
+  select coalesce(max(substring(name from '^ERP ([0-9]+)\.')::int * 100 + substring(name from '\.([0-9]+)$')::int), 100) + 1 into n
+    from auprom_mt.platform_snapshots where garage_id = p_garage and name ~ '^ERP [0-9]+\.[0-9]+$';
+  insert into auprom_mt.platform_snapshots (garage_id, name, note, doc, job_count, customer_count, bytes, created_by, created_by_email)
+  values (p_garage, 'ERP ' || (n / 100) || '.' || lpad((n % 100)::text, 2, '0'), left(regexp_replace(btrim(coalesce(p_note, '')), '\s+', ' ', 'g'), 160), doc,
+          coalesce(jsonb_array_length(doc -> 'jobs'), 0), coalesce(jsonb_array_length(doc -> 'customers'), 0), octet_length(doc::text),
+          uid, coalesce((select email from auprom_mt.app_users where user_id = uid), ''))
+  returning snapshot_id into sid;
+  -- เก็บล่าสุด 20 ชุดต่ออู่
+  delete from auprom_mt.platform_snapshots s where s.garage_id = p_garage and s.snapshot_id in (
+    select x.snapshot_id from auprom_mt.platform_snapshots x where x.garage_id = p_garage order by x.at desc offset 20);
+  perform auprom_mt._platform_log('snapshot.create', p_garage, jsonb_build_object('snapshot', sid, 'note', p_note));
+  return sid;
+end $$;
+
+create or replace function auprom_mt.platform_list_snapshots(p_garage uuid)
+returns table (snapshot_id uuid, name text, note text, job_count integer, customer_count integer, bytes bigint, created_by_email text, at timestamptz)
+language plpgsql stable security definer set search_path = pg_catalog, auprom_mt as $$
+begin
+  perform auprom_mt._platform_guard();
+  return query select s.snapshot_id, s.name, s.note, s.job_count, s.customer_count, s.bytes, s.created_by_email, s.at
+                 from auprom_mt.platform_snapshots s where s.garage_id = p_garage order by s.at desc;
+end $$;
+
+create or replace function auprom_mt.platform_get_snapshot(p_garage uuid, p_snapshot uuid) returns jsonb
+language plpgsql security definer set search_path = pg_catalog, auprom_mt as $$
+declare doc jsonb;
+begin
+  perform auprom_mt._platform_guard();
+  select s.doc into doc from auprom_mt.platform_snapshots s where s.garage_id = p_garage and s.snapshot_id = p_snapshot;
+  if doc is null then raise exception 'ไม่พบชุดสำรองนี้'; end if;
+  perform auprom_mt._platform_log('snapshot.download', p_garage, jsonb_build_object('snapshot', p_snapshot));
+  return doc;
+end $$;
+
+-- กู้คืนอู่จากชุดสำรอง: ต้องพิมพ์ slug ของอู่ยืนยัน ; สำรองสถานะปัจจุบันอัตโนมัติก่อนเขียนทับเสมอ
+create or replace function auprom_mt.platform_restore_snapshot(p_garage uuid, p_snapshot uuid, p_confirm_slug text) returns uuid
+language plpgsql security definer set search_path = pg_catalog, auprom_mt as $$
+declare doc jsonb; s text; safety uuid; nm text;
+begin
+  perform auprom_mt._platform_guard();
+  select slug into s from auprom_mt.garages where garage_id = p_garage;
+  if s is null then raise exception 'ไม่พบอู่'; end if;
+  if coalesce(btrim(p_confirm_slug), '') <> s then raise exception 'พิมพ์ slug ของอู่ยืนยันไม่ตรง'; end if;
+  select x.doc, x.name into doc, nm from auprom_mt.platform_snapshots x where x.garage_id = p_garage and x.snapshot_id = p_snapshot;
+  if doc is null then raise exception 'ไม่พบชุดสำรองนี้'; end if;
+  safety := auprom_mt.platform_snapshot_garage(p_garage, 'อัตโนมัติก่อนกู้คืน ' || nm);
+  perform set_config('auprom_mt.platform_restore', p_garage::text, true);
+  perform set_config('app.garage_id', p_garage::text, true);
+  perform auprom_mt.app_save_garage(doc, null);
+  perform set_config('auprom_mt.platform_restore', '', true);
+  perform auprom_mt._platform_log('snapshot.restore', p_garage, jsonb_build_object('snapshot', p_snapshot, 'name', nm, 'safety_snapshot', safety));
+  return safety;
+end $$;
+
+-- ลบอู่ถาวร: ต้องระงับ (suspended/closed) ก่อน + พิมพ์ slug ยืนยัน ; อู่ที่ย้ายมาจากระบบจริง (legacy) ลบจากคอนโซลไม่ได้
+create or replace function auprom_mt.platform_delete_garage(p_garage uuid, p_confirm_slug text) returns void
+language plpgsql security definer set search_path = pg_catalog, auprom_mt as $$
+declare gr record;
+begin
+  perform auprom_mt._platform_guard();
+  select * into gr from auprom_mt.garages where garage_id = p_garage for update;
+  if not found then raise exception 'ไม่พบอู่'; end if;
+  if gr.legacy_owner_key is not null or exists (select 1 from auprom_mt.import_batches where garage_id = p_garage) then
+    raise exception 'อู่นี้ย้ายข้อมูลมาจากระบบจริง ลบจากคอนโซลไม่ได้ (ใช้ระงับแทน)';
+  end if;
+  if gr.status = 'active' then raise exception 'ต้องระงับอู่ก่อนลบ'; end if;
+  if coalesce(btrim(p_confirm_slug), '') <> gr.slug then raise exception 'พิมพ์ slug ของอู่ยืนยันไม่ตรง'; end if;
+  perform auprom_mt._platform_log('garage.delete', p_garage, jsonb_build_object('slug', gr.slug, 'name', gr.name,
+    'jobs', (select count(*) from auprom_mt.jobs where garage_id = p_garage),
+    'customers', (select count(*) from auprom_mt.customers where garage_id = p_garage)));
+  delete from auprom_mt.garages where garage_id = p_garage;
+end $$;
+
 -- ───────── สิทธิ์ระดับ role ─────────
 revoke all on schema auprom_mt from public, anon;
 revoke all on all tables in schema auprom_mt from public, anon, authenticated;
@@ -2281,6 +2638,7 @@ grant select, insert, update, delete on all tables in schema auprom_mt to authen
 revoke insert, update, delete on auprom_mt.audit_log, auprom_mt.import_batches from authenticated;
 revoke insert, delete on auprom_mt.garages, auprom_mt.app_users from authenticated;
 revoke insert, update, delete on auprom_mt.platform_admins from authenticated;
+revoke insert, update, delete on auprom_mt.platform_audit, auprom_mt.platform_snapshots from authenticated;
 revoke update on auprom_mt.app_users from authenticated;
 grant update (display_name) on auprom_mt.app_users to authenticated;
 grant usage on all sequences in schema auprom_mt to service_role;
@@ -2292,6 +2650,15 @@ grant execute on function auprom_mt.current_user_id(), auprom_mt.active_garage_i
   auprom_mt._export_job(auprom_mt.jobs), auprom_mt._export_claim(auprom_mt.claims), auprom_mt.app_save_garage(jsonb, text),
   auprom_mt.app_save_job(jsonb), auprom_mt.app_append_history(jsonb), auprom_mt.app_read_history(timestamptz, timestamptz),
   auprom_mt.app_set_member(text, text, uuid, boolean) to authenticated, service_role;
+-- คอนโซลผู้ดูแลแพลตฟอร์ม — ทุกฟังก์ชันตรวจ is_platform_admin() ภายใน (ผู้ใช้อื่นเรียกได้แต่ถูกปฏิเสธ)
+grant execute on function auprom_mt.platform_log(text, uuid, jsonb), auprom_mt.platform_garage_stats(),
+  auprom_mt.platform_create_garage(text, text, text, text, text), auprom_mt.platform_update_garage(uuid, text, text, text, text, text),
+  auprom_mt.platform_list_branches(uuid), auprom_mt.platform_list_members(uuid),
+  auprom_mt.platform_set_member(uuid, text, text, uuid, boolean), auprom_mt.platform_remove_member(uuid, text),
+  auprom_mt.platform_reset_user_link(text), auprom_mt.platform_read_history(uuid, timestamptz, timestamptz, integer),
+  auprom_mt.platform_read_audit(uuid, integer), auprom_mt.platform_list_admins(), auprom_mt.platform_export_garage(uuid),
+  auprom_mt.platform_snapshot_garage(uuid, text), auprom_mt.platform_list_snapshots(uuid), auprom_mt.platform_get_snapshot(uuid, uuid),
+  auprom_mt.platform_restore_snapshot(uuid, uuid, text), auprom_mt.platform_delete_garage(uuid, text) to authenticated, service_role;
 grant execute on function auprom_mt.ensure_app_user(uuid, text, text), auprom_mt.import_garage_json(jsonb, text, text, jsonb),
   auprom_mt.undo_import(uuid), auprom_mt.reconcile_garage_json(jsonb, uuid, jsonb, boolean),
   auprom_mt.grant_platform_admin(text, text), auprom_mt.revoke_platform_admin(text) to service_role;
