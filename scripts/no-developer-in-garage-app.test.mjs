@@ -39,7 +39,7 @@ test("no garage-app source references developer functions", () => {
       /devUnlock|DEV_PASSWORD|unlockDev|assertDev|devInspect|devPublishVersion|devRestoreVersion|devAdvise|devSetDevice/,
       /@\/lib\/dev(\.server|-unlock|-log)?["']/,
       /to=["']\/dev["']|to: ["']\/dev["']/,
-      /createBackupFn|restoreBackupFn|downloadBackupFn|createGarageFn/,
+      /createBackupFn|restoreBackupFn|downloadBackupFn|createGarageFn/, /เมนู Developer/,
       /from ["'][./]*console\//,
     ]) {
       if (re.test(text)) hits.push(`${rel}: ${re}`);

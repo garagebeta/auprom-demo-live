@@ -47,7 +47,7 @@ function Login() {
     try {
       const result = await requestSignupOtpFn({ data: { email: email.trim(), name: name.trim() } });
       setOtpOk(false);
-      toast.success(result.sent ? "ส่ง OTP ไปที่อีเมล Developer แล้ว" : "ส่งคำขอแล้ว ถ้าอีเมลยังไม่เข้า ให้ Developer เปิดเมนู Developer");
+      toast.success(result.sent ? "ส่ง OTP ไปที่อีเมล Developer แล้ว" : "ส่งคำขอแล้ว ถ้าอีเมลยังไม่เข้า ให้ Developer เปิดดูในคอนโซลผู้ดูแลระบบ (เว็บแยก)");
       // DEMO (synthetic *.invalid only): show the test code on screen
       if (result.testCode) toast.message(`รหัสทดสอบ (เดโม): ${result.testCode}`, { duration: 60_000 });
     } catch (err) {

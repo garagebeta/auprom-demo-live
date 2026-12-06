@@ -121,7 +121,7 @@ export function DeviceNameGate() {
           >
             <div>
               <h2 className="font-display text-xl font-semibold">เครื่องนี้เป็นของใคร?</h2>
-              <p className="mt-1 text-sm text-muted">กดบันทึกแล้วระบบจำชื่อไว้กับ IP ของเครื่องนี้ ไม่ต้องเลือกซ้ำ เปลี่ยนทีหลังได้เฉพาะผู้สร้างในเมนู Developer</p>
+              <p className="mt-1 text-sm text-muted">กดบันทึกแล้วระบบจำชื่อไว้กับ IP ของเครื่องนี้ ไม่ต้องเลือกซ้ำ เปลี่ยนทีหลังได้เฉพาะผู้ดูแลระบบในคอนโซลผู้ดูแลระบบ (เว็บแยก)</p>
             </div>
             {groups.map(([title, names]) => (
               <section key={title} className="grid gap-2">
