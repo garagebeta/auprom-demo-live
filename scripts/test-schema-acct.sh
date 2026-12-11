@@ -1,0 +1,264 @@
+#!/usr/bin/env bash
+# ทดสอบส่วนบัญชีของ schema หลายอู่ (acct_* / app_acct_*) บน Postgres ชั่วคราวในเครื่อง — ไม่ต่อฐานข้อมูลจริงใด ๆ
+# ใช้: scripts/test-schema-acct.sh (ตั้ง PGBIN ถ้า initdb/pg_ctl/psql ไม่อยู่ใน PATH)
+# ครอบคลุม: ตั้งค่าภาษี (เฉพาะเจ้าของ) → อู่ไม่จด VAT ออกใบกำกับไม่ได้ → VAT/การปัดเศษ (ชุดเดียวกับเทสต์ TS)
+#           → เลขเอกสารต่อเนื่อง (ต่อประเภท/งวด, พร้อมกันหลายคำขอ, ธุรกรรมล้มไม่เสียเลข) → แก้/ลบเอกสารไม่ได้ ยกเลิกได้
+#           → รับชำระ (บางส่วน, WHT 3% จากฐานก่อน VAT, มัดจำ) → ใบลด/เพิ่มหนี้ → ลูกหนี้ตามอายุ → ภาษีซื้อ
+#           → ลายเซ็น + แก้เนื้อหาแล้วต้องเซ็นใหม่ → RLS แยกอู่/บทบาท → ลบอู่ (cascade) ได้
+set -uo pipefail
+root="$(cd "$(dirname "$0")/.." && pwd)"
+mig="$root/supabase/migrations"
+S=auprom_mt_dev
+
+if [ -z "${PGBIN:-}" ]; then
+  if command -v initdb >/dev/null 2>&1; then PGBIN="$(dirname "$(command -v initdb)")"
+  else for d in /usr/lib/postgresql/*/bin /workspace/*/pgsql/*/bin; do [ -x "$d/initdb" ] && PGBIN="$d"; done; fi
+fi
+for b in initdb pg_ctl psql; do
+  [ -x "${PGBIN:-/nonexistent}/$b" ] || { echo "ไม่พบ $b (ตั้ง PGBIN)"; exit 2; }
+done
+
+tmp="$(mktemp -d)"; sock="$tmp/sock"; mkdir -p "$sock"
+port=$((57000 + RANDOM % 900))
+cleanup() { "$PGBIN/pg_ctl" -D "$tmp/data" stop -m immediate >/dev/null 2>&1 || true; rm -rf "$tmp"; }
+trap cleanup EXIT
+"$PGBIN/initdb" -D "$tmp/data" -U postgres --auth=trust >/dev/null
+"$PGBIN/pg_ctl" -D "$tmp/data" -o "-p $port -k $sock -c listen_addresses='' -c max_connections=60" -l "$tmp/pg.log" start -w >/dev/null || { cat "$tmp/pg.log"; exit 2; }
+
+psqlq() { "$PGBIN/psql" -X -q -h "$sock" -p "$port" -U postgres -v ON_ERROR_STOP=1 "$@"; }
+q() { psqlq -d t "$@"; }
+psqlq -d postgres -c "create role anon nologin; create role authenticated nologin; create role service_role nologin bypassrls;" >/dev/null
+psqlq -d postgres -c "create database t" >/dev/null
+
+pass=0; fail=0
+ok()  { pass=$((pass+1)); printf '  ok   %s\n' "$1"; }
+bad() { fail=$((fail+1)); printf '  FAIL %s\n       %s\n' "$1" "$2"; }
+expect_ok()   { local out; if out="$(q -c "$2" 2>&1)"; then ok "$1"; else bad "$1" "$out"; fi; }
+expect_fail() { local out; if out="$(q -c "$2" 2>&1)"; then bad "$1" "ควร error แต่ผ่าน"; elif grep -q -- "$3" <<<"$out"; then ok "$1"; else bad "$1" "error ไม่ตรง ($3): $out"; fi; }
+expect_eq()   { local out; out="$(q -tAc "$2" 2>&1)"; if [ "$out" = "$3" ]; then ok "$1"; else bad "$1" "ได้ '$out' คาดว่า '$3'"; fi; }
+val() { q -tAc "$1"; }
+expect_str() { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1" "ได้ '$2' คาดว่า '$3'"; fi; }
+# as_sql <auth-sub> <garage-id> <sql> — จำลองผู้ใช้ที่ล็อกอิน + อู่ที่เลือก ; TODAY=YYYY-MM-DD จำลองวันที่ออกเอกสาร (เฉพาะ superuser ทดสอบ)
+as_sql() {
+  printf "set role authenticated; set request.jwt.claims = '{\"sub\":\"%s\",\"role\":\"authenticated\"}'; set app.garage_id = '%s'; set %s.acct_today = '%s'; %s" "$1" "$2" "$S" "${TODAY:-}" "$3"
+}
+asv() { q -tA -c "$(as_sql "$1" "$2" "$3")" 2>&1 | tail -1; }
+
+echo "== 1) ติดตั้ง"
+if out="$(q -f "$mig/20261205090000_auprom_mt_dev.sql" 2>&1)"; then ok "migration ติดตั้งได้"; else bad "migration ติดตั้งได้" "$out"; exit 1; fi
+if out="$(q -f "$mig/20261205090000_auprom_mt_dev.sql" 2>&1)"; then ok "migration รันซ้ำได้"; else bad "migration รันซ้ำได้" "$out"; fi
+expect_eq "ตารางบัญชี 7 ตาราง เปิด RLS ครบ" "select count(*) from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='$S' and c.relname like 'acct\_%' and c.relkind='r' and c.relrowsecurity" "7"
+expect_eq "ตารางบัญชีมี policy ครบ 4 คำสั่ง และเขียนตรงเป็น false" "select count(*) from pg_policies where schemaname='$S' and tablename like 'acct\_%' and cmd <> 'SELECT' and coalesce(qual, with_check) = 'false'" "21"
+expect_eq "role authenticated เขียนตารางบัญชีตรงไม่ได้ (ไม่มีสิทธิ์ insert/update/delete)" "select bool_or(has_table_privilege('authenticated', '$S.'||t, p)) from unnest(array['acct_documents','acct_payments','acct_settings','acct_signatures','acct_counters','acct_purchases','acct_parties']) t, unnest(array['insert','update','delete']) p" "f"
+
+OA=00000000-0000-4000-8000-000000000001; ADV=00000000-0000-4000-8000-000000000002; MECH=00000000-0000-4000-8000-000000000003
+VIEW=00000000-0000-4000-8000-000000000004; OB=00000000-0000-4000-8000-000000000005; QCI=00000000-0000-4000-8000-000000000006
+PADM=00000000-0000-4000-8000-0000000000aa
+q -c "
+  select $S.ensure_app_user('$OA', 'oa@example.test'); select $S.ensure_app_user('$ADV', 'adv@example.test');
+  select $S.ensure_app_user('$MECH', 'mech@example.test'); select $S.ensure_app_user('$VIEW', 'view@example.test');
+  select $S.ensure_app_user('$OB', 'ob@example.test'); select $S.ensure_app_user('$QCI', 'qci@example.test');
+  select $S.ensure_app_user('$PADM', 'padm@example.test'); select $S.grant_platform_admin('padm@example.test', 'ทดสอบ');
+  insert into $S.garages (garage_id, slug, name, address, phone) values
+    ('aaaaaaaa-0000-4000-8000-000000000001', 'garage-a', 'อู่ เอ', 'ที่อยู่ย่อ A', '000-000-0001'),
+    ('bbbbbbbb-0000-4000-8000-000000000001', 'garage-b', 'อู่ บี', '', ''),
+    ('cccccccc-0000-4000-8000-000000000001', 'garage-c', 'อู่ ซี (ลบทิ้ง)', '', '');
+  insert into $S.branches (garage_id, branch_id, code, name, is_main) values
+    ('aaaaaaaa-0000-4000-8000-000000000001', 'aaaaaaaa-0000-4000-8000-0000000000b1', 'HQ', 'สำนักงานใหญ่', true),
+    ('bbbbbbbb-0000-4000-8000-000000000001', 'bbbbbbbb-0000-4000-8000-0000000000b1', 'HQ', 'สำนักงานใหญ่', true),
+    ('cccccccc-0000-4000-8000-000000000001', 'cccccccc-0000-4000-8000-0000000000b1', 'HQ', 'สำนักงานใหญ่', true);
+  insert into $S.memberships (garage_id, user_id, role) select 'aaaaaaaa-0000-4000-8000-000000000001', user_id, 'owner' from $S.app_users where email='oa@example.test';
+  insert into $S.memberships (garage_id, user_id, role) select 'aaaaaaaa-0000-4000-8000-000000000001', user_id, 'advisor' from $S.app_users where email='adv@example.test';
+  insert into $S.memberships (garage_id, user_id, role) select 'aaaaaaaa-0000-4000-8000-000000000001', user_id, 'mechanic' from $S.app_users where email='mech@example.test';
+  insert into $S.memberships (garage_id, user_id, role) select 'aaaaaaaa-0000-4000-8000-000000000001', user_id, 'viewer' from $S.app_users where email='view@example.test';
+  insert into $S.memberships (garage_id, user_id, role) select 'aaaaaaaa-0000-4000-8000-000000000001', user_id, 'qc_inspector' from $S.app_users where email='qci@example.test';
+  insert into $S.memberships (garage_id, user_id, role) select 'bbbbbbbb-0000-4000-8000-000000000001', user_id, 'owner' from $S.app_users where email='ob@example.test';
+  insert into $S.memberships (garage_id, user_id, role) select 'cccccccc-0000-4000-8000-000000000001', user_id, 'owner' from $S.app_users where email='oa@example.test';
+  insert into $S.customers (garage_id, customer_id, legacy_id, name, phone) values ('aaaaaaaa-0000-4000-8000-000000000001', 'aaaaaaaa-0000-4000-8000-0000000000c1', 'cust-1', 'ลูกค้า ทดสอบ', '000-000-1111');
+  insert into $S.vehicles (garage_id, vehicle_id, customer_id, plate, brand, model, vin) values ('aaaaaaaa-0000-4000-8000-000000000001', 'aaaaaaaa-0000-4000-8000-0000000000d1', 'aaaaaaaa-0000-4000-8000-0000000000c1', 'กข 1234', 'Mercedes-Benz', 'C200', 'WDD0000000TEST001');
+  insert into $S.jobs (garage_id, branch_id, job_id, legacy_id, job_no, customer_id, vehicle_id, plate, mileage) values
+    ('aaaaaaaa-0000-4000-8000-000000000001', 'aaaaaaaa-0000-4000-8000-0000000000b1', 'aaaaaaaa-0000-4000-8000-0000000000e1', 'job-1', 'OP-2612-001',
+     'aaaaaaaa-0000-4000-8000-0000000000c1', 'aaaaaaaa-0000-4000-8000-0000000000d1', 'กข 1234', '45210');
+  insert into $S.job_damages (garage_id, branch_id, job_id, area, description) values ('aaaaaaaa-0000-4000-8000-000000000001', 'aaaaaaaa-0000-4000-8000-0000000000b1', 'aaaaaaaa-0000-4000-8000-0000000000e1', 'กันชนหน้า', 'บุบ');
+" >/dev/null || { echo "เตรียมข้อมูลไม่สำเร็จ"; exit 1; }
+GA=aaaaaaaa-0000-4000-8000-000000000001; GB=bbbbbbbb-0000-4000-8000-000000000001; GC=cccccccc-0000-4000-8000-000000000001
+export TODAY=2026-12-11
+
+echo "== 2) ตั้งค่าภาษี (เฉพาะเจ้าของ)"
+expect_fail "ที่ปรึกษาแก้ตั้งค่าภาษีไม่ได้" "$(as_sql $ADV $GA "select $S.app_acct_set_settings('{\"legalName\":\"x\"}')")" "เฉพาะเจ้าของอู่"
+expect_fail "ช่างอ่านตั้งค่าบัญชีไม่ได้" "$(as_sql $MECH $GA "select $S.app_acct_settings()")" "ไม่มีสิทธิ์ใช้งานบัญชี"
+expect_fail "ผู้ตรวจ QC อ่านข้อมูลเงินไม่ได้" "$(as_sql $QCI $GA "select $S.app_acct_documents()")" "ไม่มีสิทธิ์ใช้งานบัญชี"
+expect_fail "เลขผู้เสียภาษีหลักตรวจสอบผิดถูกปฏิเสธ" "$(as_sql $OA $GA "select $S.app_acct_set_settings('{\"taxId\":\"0105558096349\"}')")" "ไม่ถูกต้อง"
+expect_fail "จด VAT แต่ไม่มีชื่อ/ที่อยู่/เลขภาษี ถูกปฏิเสธ" "$(as_sql $OA $GA "select $S.app_acct_set_settings('{\"vatRegistered\":true}')")" "ต้องใส่ชื่อตามทะเบียน"
+expect_fail "พร้อมเพย์ผิดรูปแบบถูกปฏิเสธ" "$(as_sql $OA $GA "select $S.app_acct_set_settings('{\"promptpayId\":\"12345\"}')")" "พร้อมเพย์"
+expect_eq "เจ้าของตั้งค่า (ไม่จด VAT) ได้ และค่าเริ่มต้น WHT = 3%" "$(as_sql $OA $GA "select (s->>'vatRegistered') || ',' || (s->>'whtDefaultRate') || ',' || (s->>'canEdit') from (select $S.app_acct_set_settings('{\"legalName\":\"บริษัท อู่เอ จำกัด\",\"address\":\"1 ถนนทดสอบ กรุงเทพฯ\",\"taxId\":\"0105558096348\",\"promptpayId\":\"0000000000\"}') s) x")" "false,3.00,true"
+expect_eq "ผู้ชม (viewer) อ่านตั้งค่าได้แต่แก้ไม่ได้" "$(as_sql $VIEW $GA "select (s->>'canEdit') || ',' || (s->>'canIssue') from (select $S.app_acct_settings() s) x")" "false,false"
+
+echo "== 3) อู่ไม่จด VAT"
+L1='[{"kind":"labor","name":"ค่าแรง","qty":1,"unitPrice":1000}]'
+expect_fail "อู่ไม่จด VAT ออกใบกำกับภาษีเต็มรูปไม่ได้ (เซิร์ฟเวอร์ปฏิเสธ)" "$(as_sql $OA $GA "select $S.app_acct_issue('{\"docType\":\"tax_invoice\",\"buyer\":{\"name\":\"ก\",\"address\":\"ข\"},\"lines\":$L1}')")" "ไม่ได้จดทะเบียนภาษีมูลค่าเพิ่ม"
+expect_fail "อู่ไม่จด VAT ออกใบกำกับอย่างย่อไม่ได้" "$(as_sql $OA $GA "select $S.app_acct_issue('{\"docType\":\"tax_invoice_abb\",\"lines\":$L1}')")" "ไม่ได้จดทะเบียนภาษีมูลค่าเพิ่ม"
+expect_fail "อู่ไม่จด VAT บันทึกภาษีซื้อไม่ได้" "$(as_sql $OA $GA "select $S.app_acct_add_purchase('{\"supplierName\":\"ร้าน\",\"invoiceNo\":\"1\",\"invoiceDate\":\"2026-12-01\",\"base\":100,\"vat\":7}')")" "ไม่ได้จด VAT"
+expect_eq "อู่ไม่จด VAT ออกใบแจ้งหนี้ได้ VAT = 0 เลข IV2612-0001" "$(as_sql $OA $GA "select (d->>'docNo') || ',' || (d->>'vat') || ',' || (d->>'total') from (select $S.app_acct_issue('{\"docType\":\"invoice\",\"buyer\":{\"name\":\"ลูกค้า\"},\"lines\":$L1}') d) x")" "IV2612-0001,0.00,1000.00"
+
+echo "== 4) VAT และการปัดเศษ (ชุดเดียวกับ src/lib/acct/vat-cases.json)"
+cases="$(cat "$root/src/lib/acct/vat-cases.json")"
+n="$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))))' "$root/src/lib/acct/vat-cases.json")"
+for i in $(seq 0 $((n-1))); do
+  got="$(q -tA -v c="$cases" -v i="$i" <<<"select (r->>'sumLabor')::numeric::text || '|' || (r->>'sumParts')::numeric || '|' || (r->>'sumOther')::numeric || '|' || (r->>'base')::numeric || '|' || (r->>'vat')::numeric || '|' || (r->>'total')::numeric
+     from (select $S._acct_totals(c->'lines', (c->>'discount')::numeric, (c->>'vat')::boolean, (c->>'rate')::numeric, (c->>'incl')::boolean) r
+           from (select (:'c'::jsonb) -> (:'i')::int c) z) y" 2>&1)"
+  want="$(q -tA -v c="$cases" -v i="$i" <<<"select (e->>'sumLabor')::numeric(14,2)::text || '|' || (e->>'sumParts')::numeric(14,2) || '|' || (e->>'sumOther')::numeric(14,2) || '|' || (e->>'base')::numeric(14,2) || '|' || (e->>'vat')::numeric(14,2) || '|' || (e->>'total')::numeric(14,2) from (select (:'c'::jsonb) -> (:'i')::int -> 'expect' e) z")"
+  name="$(q -tA -v c="$cases" -v i="$i" <<<"select (:'c'::jsonb) -> (:'i')::int ->> 'name'")"
+  gotn="$(q -tA -v g="$got" <<<"select string_agg(x::numeric(14,2)::text, '|' order by o) from unnest(string_to_array(:'g', '|')) with ordinality as t(x, o)" 2>&1)"
+  if [ "$gotn" = "$want" ]; then ok "VAT: $name ($want)"; else bad "VAT: $name" "ได้ $got คาดว่า $want"; fi
+done
+
+echo "== 5) จด VAT แล้ว: ใบกำกับภาษีเต็มรูป (มาตรา 86/4)"
+SET_VAT="{\"legalName\":\"บริษัท อู่เอ จำกัด\",\"address\":\"1 ถนนทดสอบ กรุงเทพฯ\",\"taxId\":\"0105558096348\",\"vatRegistered\":true,\"vatRate\":7,\"pricesIncludeVat\":false,\"promptpayId\":\"0000000000\",\"warrantyText\":\"รับประกันงานซ่อม 6 เดือน หรือ 10,000 กม.\"}"
+expect_eq "เจ้าของเปิด VAT 7% (ราคาไม่รวม VAT)" "$(as_sql $OA $GA "select (s->>'vatRegistered') from (select $S.app_acct_set_settings('$SET_VAT') s) x")" "true"
+expect_fail "ใบกำกับเต็มรูปไม่มีที่อยู่ผู้ซื้อถูกปฏิเสธ" "$(as_sql $ADV $GA "select $S.app_acct_issue('{\"docType\":\"tax_invoice\",\"buyer\":{\"name\":\"บริษัท ลูกค้า\"},\"lines\":$L1}')")" "86/4"
+expect_fail "เลขผู้เสียภาษีผู้ซื้อผิดถูกปฏิเสธ" "$(as_sql $ADV $GA "select $S.app_acct_issue('{\"docType\":\"tax_invoice\",\"buyer\":{\"name\":\"บ\",\"address\":\"ท\",\"taxId\":\"1234567890123\"},\"lines\":$L1}')")" "ไม่ถูกต้อง"
+expect_fail "ช่างออกเอกสารไม่ได้" "$(as_sql $MECH $GA "select $S.app_acct_issue('{\"docType\":\"invoice\",\"buyer\":{\"name\":\"x\"},\"lines\":$L1}')")" "ไม่มีสิทธิ์"
+expect_fail "ผู้ชมออกเอกสารไม่ได้" "$(as_sql $VIEW $GA "select $S.app_acct_issue('{\"docType\":\"invoice\",\"buyer\":{\"name\":\"x\"},\"lines\":$L1}')")" "ไม่มีสิทธิ์"
+PARTY="$(asv $ADV $GA "select $S.app_acct_save_party('{\"kind\":\"company\",\"ref\":\"cust-1\",\"name\":\"บริษัท ลูกค้า จำกัด\",\"taxId\":\"0107537000017\",\"branchKind\":\"branch\",\"branchNo\":\"00002\",\"address\":\"9 ถนนลูกค้า\",\"creditDays\":30}') ->> 'partyId'")"
+[[ "$PARTY" =~ ^[0-9a-f-]{36}$ ]] && ok "บันทึกข้อมูลภาษีลูกค้านิติบุคคล (สาขา 00002)" || bad "save party" "$PARTY"
+INS="$(asv $ADV $GA "select $S.app_acct_save_party('{\"kind\":\"insurer\",\"name\":\"ประกันภัย ทดสอบ\",\"taxId\":\"0994000158963\",\"address\":\"99 ถนนประกัน\",\"requiredDocs\":[\"ใบเคลม\",\"สำเนาทะเบียนรถ\",\"รูปก่อน-หลังซ่อม\"]}') ->> 'partyId'")"
+[[ "$INS" =~ ^[0-9a-f-]{36}$ ]] && ok "บันทึกบริษัทประกัน + รายการเอกสารที่ต้องใช้" || bad "save insurer" "$INS"
+expect_eq "รายการเอกสารที่บริษัทประกันต้องใช้ถูกเก็บครบ" "$(as_sql $VIEW $GA "select jsonb_array_length(p->'requiredDocs') from jsonb_array_elements($S.app_acct_parties()) p where p->>'kind'='insurer'")" "3"
+LINES='[{"kind":"labor","name":"ค่าแรงเคาะพ่นสี","qty":1,"unitPrice":1000},{"kind":"part","name":"กันชนหน้า","qty":2,"unitPrice":250.25}]'
+TX="$(asv $ADV $GA "select $S.app_acct_issue('{\"docType\":\"tax_invoice\",\"partyId\":\"$PARTY\",\"jobRef\":\"job-1\",\"lines\":$LINES}')")"
+expect_str "ใบกำกับภาษีเต็มรูป: เลข TX2612-0001 ฐาน 1500.50 VAT 105.04 รวม 1605.54" "$(q -tA -v d="$TX" <<<"select (:'d'::jsonb->>'docNo') || ',' || (:'d'::jsonb->>'base') || ',' || (:'d'::jsonb->>'vat') || ',' || (:'d'::jsonb->>'total')")" "TX2612-0001,1500.50,105.04,1605.54"
+expect_str "ใบกำกับภาษีมีข้อมูลผู้ขาย/ผู้ซื้อครบ (ชื่อ ที่อยู่ เลขภาษี สาขา)" "$(q -tA -v d="$TX" <<<"select concat_ws('|', :'d'::jsonb->'seller'->>'taxId', :'d'::jsonb->'seller'->>'branchKind', :'d'::jsonb->'buyer'->>'taxId', :'d'::jsonb->'buyer'->>'branchNo', :'d'::jsonb->'buyer'->>'address')")" "0105558096348|hq|0107537000017|00002|9 ถนนลูกค้า"
+expect_str "สำเนาข้อมูลรถจากใบงาน (ทะเบียน เลขตัวถัง เลขไมล์)" "$(q -tA -v d="$TX" <<<"select concat_ws('|', :'d'::jsonb->'vehicle'->>'plate', :'d'::jsonb->'vehicle'->>'vin', :'d'::jsonb->'vehicle'->>'mileage', :'d'::jsonb->>'jobNo')")" "กข 1234|WDD0000000TEST001|45210|OP-2612-001"
+expect_str "แยกค่าแรง/ค่าอะไหล่" "$(q -tA -v d="$TX" <<<"select (:'d'::jsonb->>'sumLabor') || ',' || (:'d'::jsonb->>'sumParts')")" "1000.00,500.50"
+expect_str "เครดิต 30 วันของลูกค้า → วันครบกำหนด" "$(q -tA -v d="$TX" <<<"select :'d'::jsonb->>'dueDate'")" "2027-01-10"
+TXID="$(q -tA -v d="$TX" <<<"select :'d'::jsonb->>'docId'")"
+expect_str "ใบเสร็จงานซ่อมได้ข้อความรับประกันจากตั้งค่าอู่ (สคบ.)" "$(asv $ADV $GA "select $S.app_acct_issue('{\"docType\":\"receipt\",\"refDocId\":\"$TXID\",\"lines\":$LINES}') ->> 'warranty'")" "รับประกันงานซ่อม 6 เดือน หรือ 10,000 กม."
+
+echo "== 6) แก้/ลบเอกสารไม่ได้ ยกเลิกได้"
+expect_fail "superuser แก้ยอดเอกสารที่ออกแล้วไม่ได้ (trigger)" "update $S.acct_documents set total = 1, base_amount = 1, vat_amount = 0 where doc_id = '$TXID'" "แก้ไขไม่ได้"
+expect_fail "superuser แก้ชื่อผู้ซื้อในเอกสารไม่ได้" "update $S.acct_documents set buyer = '{}' where doc_id = '$TXID'" "แก้ไขไม่ได้"
+expect_fail "ลบเอกสารที่ออกแล้วไม่ได้" "delete from $S.acct_documents where doc_id = '$TXID'" "ลบไม่ได้"
+expect_str "เจ้าของแก้ตารางตรงผ่าน RLS ไม่ได้ (0 แถว / ไม่มีสิทธิ์)" "$(q -tA -c "$(as_sql $OA $GA "update $S.acct_documents set note = 'x' where doc_id = '$TXID' returning 1")" 2>&1 | grep -c 'permission denied')" "1"
+expect_fail "ยกเลิกต้องมีเหตุผล" "$(as_sql $ADV $GA "select $S.app_acct_cancel('$TXID', ' ')")" "เหตุผล"
+expect_fail "ยกเลิกเอกสารที่มีเอกสารอื่นอ้างอิงไม่ได้ (ใบเสร็จ)" "$(as_sql $ADV $GA "select $S.app_acct_cancel('$TXID', 'ทดสอบ')")" "อ้างอิงเอกสารนี้"
+AB="$(asv $ADV $GA "select $S.app_acct_issue('{\"docType\":\"tax_invoice_abb\",\"lines\":$L1}') ->> 'docId'")"
+expect_eq "ยกเลิกใบกำกับอย่างย่อ (พร้อมผู้ยกเลิก/เวลา/เหตุผล)" "$(as_sql $ADV $GA "select (d->>'status') || ',' || (d->>'cancelledByEmail') || ',' || (d->>'cancelReason') || ',' || ((d->>'cancelledAt') is not null) from (select $S.app_acct_cancel('$AB', 'ลูกค้าขอใบเต็มรูป') d) x")" "cancelled,adv@example.test,ลูกค้าขอใบเต็มรูป,true"
+expect_fail "ยกเลิกซ้ำไม่ได้" "$(as_sql $ADV $GA "select $S.app_acct_cancel('$AB', 'อีกครั้ง')")" "ยกเลิกแล้ว"
+expect_fail "เอกสารที่ยกเลิกแล้วแก้กลับไม่ได้" "update $S.acct_documents set status = 'issued', cancelled_at = null where doc_id = '$AB'" "ยกเลิกแล้ว"
+expect_str "เลขที่ถูกยกเลิกยังอยู่ (ไม่ลบ) และใบถัดไปได้เลขต่อ" "$(asv $ADV $GA "select $S.app_acct_issue('{\"docType\":\"tax_invoice_abb\",\"lines\":$L1}') ->> 'docNo'")" "AB2612-0002"
+
+echo "== 7) เลขเอกสารต่อเนื่อง"
+expect_str "ต่างประเภทเริ่มนับใหม่ (QT2612-0001)" "$(asv $ADV $GA "select $S.app_acct_issue('{\"docType\":\"quotation\",\"buyer\":{\"name\":\"ลูกค้า\"},\"jobRef\":\"job-1\",\"lines\":$LINES}') ->> 'docNo'")" "QT2612-0001"
+expect_str "ขึ้นเดือนใหม่เริ่ม 0001 (IV2701-0001)" "$(TODAY=2027-01-02 asv $ADV $GA "select $S.app_acct_issue('{\"docType\":\"invoice\",\"buyer\":{\"name\":\"ลูกค้า\"},\"lines\":$L1}') ->> 'docNo'")" "IV2701-0001"
+expect_ok "เจ้าของตั้งรูปแบบเลข: ใบแจ้งหนี้ INV งวดรายปี พ.ศ. 5 หลัก" "$(as_sql $OA $GA "select $S.app_acct_set_settings('$SET_VAT'::jsonb || '{\"docFormats\":{\"invoice\":{\"prefix\":\"INV\",\"period\":\"year\"},\"yearStyle\":\"be\",\"width\":5}}')")"
+expect_str "เลขตามรูปแบบใหม่ (INV2569-00001)" "$(asv $ADV $GA "select $S.app_acct_issue('{\"docType\":\"invoice\",\"buyer\":{\"name\":\"ลูกค้า\"},\"lines\":$L1}') ->> 'docNo'")" "INV2569-00001"
+expect_fail "คำนำหน้าผิดรูปแบบถูกปฏิเสธ" "$(as_sql $OA $GA "select $S.app_acct_set_settings('$SET_VAT'::jsonb || '{\"docFormats\":{\"invoice\":{\"prefix\":\"ใบ แจ้ง\"}}}')")" "คำนำหน้า"
+q -c "$(as_sql $OA $GA "select $S.app_acct_set_settings('$SET_VAT')")" >/dev/null
+q -tA -c "$(as_sql $ADV $GA "begin; select $S.app_acct_issue('{\"docType\":\"receipt\",\"buyer\":{\"name\":\"x\"},\"lines\":$L1}'); rollback;")" >/dev/null 2>&1
+expect_str "ธุรกรรมที่ถูกยกเลิก (rollback) ไม่เสียเลข: ใบเสร็จถัดไปคือ RC2612-0002" "$(asv $ADV $GA "select $S.app_acct_issue('{\"docType\":\"receipt\",\"buyer\":{\"name\":\"x\"},\"lines\":$L1}') ->> 'docNo'")" "RC2612-0002"
+expect_fail "คำขอที่ล้มเหลว (ไม่มีรายการ) ไม่เสียเลข" "$(as_sql $ADV $GA "select $S.app_acct_issue('{\"docType\":\"receipt\",\"buyer\":{\"name\":\"x\"},\"lines\":[]}')")" "อย่างน้อย 1"
+expect_str "…ใบถัดไปยังเป็น RC2612-0003" "$(asv $ADV $GA "select $S.app_acct_issue('{\"docType\":\"receipt\",\"buyer\":{\"name\":\"x\"},\"lines\":$L1}') ->> 'docNo'")" "RC2612-0003"
+# ออกพร้อมกัน 8 โปรเซส × 10 ใบ
+pids=()
+for w in $(seq 1 8); do
+  ( for k in $(seq 1 10); do q -tA -c "$(as_sql $ADV $GA "select $S.app_acct_issue('{\"docType\":\"debit_note\",\"refDocId\":\"$TXID\",\"reason\":\"ค่าอะไหล่เพิ่ม $w-$k\",\"lines\":[{\"kind\":\"part\",\"name\":\"น็อต\",\"qty\":1,\"unitPrice\":1}]}')")" >/dev/null 2>>"$tmp/conc.err"; done ) &
+  pids+=($!)
+done
+for p in "${pids[@]}"; do wait "$p"; done
+expect_eq "ออกพร้อมกัน 8 คำขอ × 10 ใบ: ได้ 80 ใบ ไม่มีเลขซ้ำ เลขต่อเนื่อง 1–80 ไม่ขาด" "select count(*) || ',' || count(distinct doc_no) || ',' || min(seq) || ',' || max(seq) from $S.acct_documents where garage_id='$GA' and doc_type='debit_note'" "80,80,1,80"
+[ -s "$tmp/conc.err" ] && bad "ไม่มี error ระหว่างออกพร้อมกัน" "$(head -3 "$tmp/conc.err")" || ok "ไม่มี error ระหว่างออกพร้อมกัน"
+
+echo "== 8) รับชำระ / WHT 3% จากฐานก่อน VAT / สถานะ"
+# ใบแจ้งหนี้ใหม่ (ไม่รวม VAT): 1000 + VAT 70 = 1070
+IV="$(asv $ADV $GA "select $S.app_acct_issue('{\"docType\":\"invoice\",\"partyId\":\"$INS\",\"jobRef\":\"job-1\",\"lines\":$L1}') ->> 'docId'")"
+expect_str "ใบแจ้งหนี้ใหม่สถานะรอชำระ" "$(asv $VIEW $GA "select $S.app_acct_document('$IV') ->> 'payStatus'")" "unpaid"
+expect_fail "ช่างบันทึกรับเงินไม่ได้" "$(as_sql $MECH $GA "select $S.app_acct_record_payment('{\"docId\":\"$IV\",\"method\":\"cash\",\"settleAmount\":100}')")" "ไม่มีสิทธิ์"
+expect_fail "รับชำระต้องเลือกวิธีชำระ" "$(as_sql $ADV $GA "select $S.app_acct_record_payment('{\"docId\":\"$IV\",\"settleAmount\":100}')")" "วิธีชำระ"
+P1="$(asv $ADV $GA "select $S.app_acct_record_payment('{\"docId\":\"$IV\",\"method\":\"transfer\",\"settleAmount\":535,\"withWht\":true,\"whtCertNo\":\"50T-001\"}')")"
+expect_str "ชำระบางส่วน 535 (ไม่ระบุอัตรา → 3%): ฐาน 500 WHT 15 รับจริง 520" "$(q -tA -v d="$P1" <<<"select concat_ws(',', :'d'::jsonb->>'whtRate', :'d'::jsonb->>'whtBase', :'d'::jsonb->>'whtAmount', :'d'::jsonb->>'amount', :'d'::jsonb->>'whtCertNo')")" "3.00,500.00,15.00,520.00,50T-001"
+expect_str "สถานะชำระบางส่วน คงค้าง 535" "$(asv $VIEW $GA "select (d->>'payStatus') || ',' || (d->'balance'->>'outstanding') from (select $S.app_acct_document('$IV') d) x")" "partial,535.00"
+expect_fail "ชำระเกินยอดค้างไม่ได้" "$(as_sql $ADV $GA "select $S.app_acct_record_payment('{\"docId\":\"$IV\",\"method\":\"cash\",\"settleAmount\":535.01}')")" "เกินยอดค้าง"
+expect_str "ชำระส่วนที่เหลือด้วยพร้อมเพย์ 1% (แก้อัตราได้): ฐาน 500 WHT 5" "$(asv $ADV $GA "select (p->>'whtAmount') || ',' || (p->>'amount') from (select $S.app_acct_record_payment('{\"docId\":\"$IV\",\"method\":\"promptpay\",\"settleAmount\":535,\"withWht\":true,\"whtRate\":1}') p) x")" "5.00,530.00"
+expect_str "ครบแล้วสถานะชำระแล้ว ยอด WHT รวม 20" "$(asv $VIEW $GA "select (d->>'payStatus') || ',' || (d->'balance'->>'wht') from (select $S.app_acct_document('$IV') d) x")" "paid,20.00"
+P1ID="$(q -tA -v d="$P1" <<<"select :'d'::jsonb->>'paymentId'")"
+expect_fail "แก้รายการรับเงินไม่ได้" "update $S.acct_payments set amount = 1, settle_amount = 16 where payment_id = '$P1ID'" "แก้ไขไม่ได้"
+expect_str "ยกเลิกรายการรับเงิน → กลับเป็นชำระบางส่วน" "$(asv $ADV $GA "select $S.app_acct_void_payment('$P1ID', 'ยอดโอนผิด') is not null; select $S.app_acct_document('$IV') ->> 'payStatus'")" "partial"
+# ราคารวม VAT: บิล 1070 → ฐาน 1000 ; ชำระเต็ม → WHT 30
+q -c "$(as_sql $OA $GA "select $S.app_acct_set_settings('$SET_VAT'::jsonb || '{\"pricesIncludeVat\":true}')")" >/dev/null
+IV2="$(asv $ADV $GA "select $S.app_acct_issue('{\"docType\":\"tax_invoice\",\"partyId\":\"$PARTY\",\"lines\":[{\"kind\":\"labor\",\"name\":\"ค่าแรง\",\"qty\":1,\"unitPrice\":1070}]}') ->> 'docId'")"
+expect_str "ราคารวม VAT 1070: ถอดฐาน 1000 VAT 70" "$(asv $VIEW $GA "select (d->>'base') || ',' || (d->>'vat') || ',' || (d->>'total') from (select $S.app_acct_document('$IV2') d) x")" "1000.00,70.00,1070.00"
+expect_str "ชำระเต็ม 1070 หัก 3%: WHT จากฐาน 1000 = 30 (ไม่ใช่ 32.10) รับจริง 1040" "$(asv $ADV $GA "select (p->>'whtBase') || ',' || (p->>'whtAmount') || ',' || (p->>'amount') from (select $S.app_acct_record_payment('{\"docId\":\"$IV2\",\"method\":\"cheque\",\"reference\":\"เช็ค 001\",\"settleAmount\":1070,\"withWht\":true}') p) x")" "1000.00,30.00,1040.00"
+q -c "$(as_sql $OA $GA "select $S.app_acct_set_settings('$SET_VAT')")" >/dev/null
+# มัดจำ
+DEP="$(asv $ADV $GA "select $S.app_acct_record_payment('{\"kind\":\"deposit\",\"method\":\"cash\",\"settleAmount\":200,\"jobRef\":\"job-1\",\"payerName\":\"ลูกค้า ทดสอบ\",\"depositTaxInvoice\":false}') ->> 'paymentId'")"
+expect_str "เงินมัดจำที่ยังไม่ตัดแสดงในรายการ" "$(asv $VIEW $GA "select jsonb_array_length($S.app_acct_payments('{\"unappliedDeposits\":true}'))")" "1"
+IV3="$(asv $ADV $GA "select $S.app_acct_issue('{\"docType\":\"invoice\",\"buyer\":{\"name\":\"ลูกค้า ทดสอบ\"},\"jobRef\":\"job-1\",\"lines\":$L1}') ->> 'docId'")"
+expect_str "ตัดมัดจำเข้ากับใบแจ้งหนี้ → ชำระบางส่วน คงค้าง 870" "$(asv $ADV $GA "select $S.app_acct_apply_deposit('$DEP', '$IV3') is not null; select (d->>'payStatus') || ',' || (d->'balance'->>'outstanding') from (select $S.app_acct_document('$IV3') d) x")" "partial,870.00"
+expect_fail "ตัดมัดจำซ้ำไม่ได้" "$(as_sql $ADV $GA "select $S.app_acct_apply_deposit('$DEP', '$IV3')")" "ไม่พบเงินมัดจำ"
+
+echo "== 9) ใบลดหนี้ / ใบเพิ่มหนี้"
+expect_fail "ใบลดหนี้ต้องอ้างใบกำกับภาษี" "$(as_sql $ADV $GA "select $S.app_acct_issue('{\"docType\":\"credit_note\",\"reason\":\"x\",\"lines\":$L1}')")" "อ้างอิงใบกำกับภาษี"
+expect_fail "ใบลดหนี้ต้องมีเหตุผล" "$(as_sql $ADV $GA "select $S.app_acct_issue('{\"docType\":\"credit_note\",\"refDocId\":\"$IV2\",\"lines\":$L1}')")" "เหตุผล"
+expect_fail "ใบลดหนี้อ้างใบแจ้งหนี้ (ไม่ใช่ใบกำกับ) ไม่ได้" "$(as_sql $ADV $GA "select $S.app_acct_issue('{\"docType\":\"credit_note\",\"refDocId\":\"$IV3\",\"reason\":\"x\",\"lines\":$L1}')")" "อ้างอิงใบกำกับภาษี"
+expect_fail "ลดหนี้เกินมูลค่าเดิมไม่ได้" "$(as_sql $ADV $GA "select $S.app_acct_issue('{\"docType\":\"credit_note\",\"refDocId\":\"$TXID\",\"reason\":\"คืนของ\",\"lines\":[{\"kind\":\"part\",\"name\":\"x\",\"qty\":1,\"unitPrice\":2000}]}')")" "เกินมูลค่าเดิม"
+CN="$(asv $ADV $GA "select $S.app_acct_issue('{\"docType\":\"credit_note\",\"refDocId\":\"$TXID\",\"reason\":\"คืนกันชน 1 ชิ้น\",\"lines\":[{\"kind\":\"part\",\"name\":\"กันชนหน้า (คืน)\",\"qty\":1,\"unitPrice\":250.25}]}')")"
+expect_str "ใบลดหนี้ CN2612-0001 อ้างเลข/วันที่/มูลค่าเดิม VAT 17.52" "$(q -tA -v d="$CN" <<<"select concat_ws(',', :'d'::jsonb->>'docNo', :'d'::jsonb->'refDoc'->>'docNo', :'d'::jsonb->'refDoc'->>'base', :'d'::jsonb->>'vat')")" "CN2612-0001,TX2612-0001,1500.50,17.52"
+expect_str "ยอดค้างของใบกำกับลดลง (1605.54 + เพิ่มหนี้ 80×1.07 − ลดหนี้ 267.77)" "$(asv $VIEW $GA "select (d->'balance'->>'credited') || ',' || (d->'balance'->>'debited') || ',' || (d->'balance'->>'outstanding') from (select $S.app_acct_document('$TXID') d) x")" "267.77,85.60,1423.37"
+
+echo "== 10) ลูกหนี้คงค้าง + อายุหนี้"
+expect_str "ลูกหนี้: แยกบริษัทประกัน/ลูกค้า + จำนวนวันจากวันครบกำหนดหรือวันที่เอกสาร" "$(asv $VIEW $GA "select string_agg((r->>'partyKind') || ':' || (r->>'days'), ',' order by r->>'docNo') from jsonb_array_elements($S.app_acct_receivables('2027-03-15')) r where r->>'docNo' in ('TX2612-0001','IV2612-0002')")" "insurer:94,company:64"
+expect_str "ใบที่ชำระครบไม่อยู่ในลูกหนี้" "$(asv $VIEW $GA "select count(*) from jsonb_array_elements($S.app_acct_receivables('2027-03-15')) r where r->>'docId' = '$IV2'")" "0"
+expect_fail "ช่างดูลูกหนี้ไม่ได้" "$(as_sql $MECH $GA "select $S.app_acct_receivables()")" "ไม่มีสิทธิ์"
+
+echo "== 11) ภาษีซื้อ"
+PU="{\"supplierName\":\"ร้านอะไหล่ ทดสอบ\",\"supplierTaxId\":\"0105537000023\",\"invoiceNo\":\"INV-77\",\"invoiceDate\":\"2026-12-05\",\"base\":1000,\"vat\":70,\"description\":\"ไฟหน้า\"}"
+expect_str "บันทึกใบกำกับภาษีซื้อ (งวดตามวันที่ใบกำกับ)" "$(asv $ADV $GA "select (p->>'claimPeriod') || ',' || (p->>'total') from (select $S.app_acct_add_purchase('$PU') p) x")" "2026-12,1070.00"
+expect_fail "บันทึกเลขซ้ำของผู้ขายเดิมไม่ได้" "$(as_sql $ADV $GA "select $S.app_acct_add_purchase('$PU')")" "บันทึกไว้แล้ว"
+expect_fail "ขอใช้ภาษีซื้อเกิน 6 เดือนไม่ได้" "$(as_sql $ADV $GA "select $S.app_acct_add_purchase('$PU'::jsonb || '{\"invoiceNo\":\"INV-78\",\"invoiceDate\":\"2026-05-01\",\"claimPeriod\":\"2026-12\"}')")" "6 เดือน"
+expect_str "รายการภาษีซื้อรายเดือน" "$(asv $VIEW $GA "select jsonb_array_length($S.app_acct_purchases('2026-12'))")" "1"
+
+echo "== 12) ลายเซ็น + sha256 ของเนื้อหา"
+IMG='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=='
+QT="$(asv $ADV $GA "select doc_id from $S.acct_documents where doc_no = 'QT2612-0001'" 2>/dev/null)"; QT="$(val "select doc_id from $S.acct_documents where doc_no = 'QT2612-0001'")"
+SG="$(asv $ADV $GA "select $S.app_acct_sign('{\"targetKind\":\"document\",\"targetId\":\"$QT\",\"signerRole\":\"customer\",\"signerName\":\"ลูกค้า ทดสอบ\",\"imageData\":\"$IMG\"}')")"
+expect_str "ลูกค้าเซ็นอนุมัติใบเสนอราคา: เก็บ sha256 = content_hash ของเอกสาร" "$(q -tA -v d="$SG" <<<"select (:'d'::jsonb->>'contentHash') = (select content_hash from $S.acct_documents where doc_id = '$QT')")" "t"
+expect_str "ลายเซ็นเอกสารยังใช้ได้ (valid)" "$(asv $VIEW $GA "select string_agg((s->>'valid') || ':' || (s->>'signerRole'), ',') from jsonb_array_elements($S.app_acct_signatures('document', '$QT')) s")" "true:customer"
+expect_fail "ช่างเซ็นแทนในระบบบัญชีไม่ได้" "$(as_sql $MECH $GA "select $S.app_acct_sign('{\"targetKind\":\"job_intake\",\"targetId\":\"job-1\",\"signerRole\":\"staff\",\"signerName\":\"ช่าง\",\"imageData\":\"$IMG\"}')")" "ไม่มีสิทธิ์"
+expect_fail "รูปลายเซ็นต้องเป็น PNG" "$(as_sql $ADV $GA "select $S.app_acct_sign('{\"targetKind\":\"job_intake\",\"targetId\":\"job-1\",\"signerRole\":\"staff\",\"signerName\":\"x\",\"imageData\":\"data:text/html,hi\"}')")" "ไม่ถูกต้อง"
+expect_ok "ลูกค้าเซ็นใบรับรถ" "$(as_sql $ADV $GA "select $S.app_acct_sign('{\"targetKind\":\"job_intake\",\"targetId\":\"job-1\",\"signerRole\":\"customer\",\"signerName\":\"ลูกค้า ทดสอบ\",\"imageData\":\"$IMG\"}')")"
+expect_ok "พนักงานเซ็นส่งมอบรถ" "$(as_sql $ADV $GA "select $S.app_acct_sign('{\"targetKind\":\"job_handover\",\"targetId\":\"job-1\",\"signerRole\":\"staff\",\"signerName\":\"ที่ปรึกษา\",\"imageData\":\"$IMG\"}')")"
+expect_str "ลายเซ็นใบรับรถ valid ก่อนแก้" "$(asv $VIEW $GA "select (s->>'valid') from jsonb_array_elements($S.app_acct_signatures('job_intake', 'job-1')) s")" "true"
+q -c "update $S.jobs set mileage = '45999' where job_id = 'aaaaaaaa-0000-4000-8000-0000000000e1'" >/dev/null
+expect_str "แก้เลขไมล์ในใบงาน → ลายเซ็นใบรับรถไม่ตรงเนื้อหา ต้องเซ็นใหม่" "$(asv $VIEW $GA "select (s->>'valid') || ',' || ((s->>'currentHash') <> (s->>'contentHash')) from jsonb_array_elements($S.app_acct_signatures('job_intake', 'job-1')) s")" "false,true"
+q -c "update $S.jobs set mileage = '45210' where job_id = 'aaaaaaaa-0000-4000-8000-0000000000e1'" >/dev/null
+expect_str "แก้กลับเป็นค่าเดิม → ตรงอีกครั้ง (hash ขึ้นกับเนื้อหาเท่านั้น)" "$(asv $VIEW $GA "select (s->>'valid') from jsonb_array_elements($S.app_acct_signatures('job_intake', 'job-1')) s")" "true"
+q -c "insert into $S.job_part_lines (garage_id, branch_id, job_id, list, name) values ('$GA', 'aaaaaaaa-0000-4000-8000-0000000000b1', 'aaaaaaaa-0000-4000-8000-0000000000e1', 'part', 'ไฟท้าย')" >/dev/null
+expect_str "เพิ่มอะไหล่ในใบงาน → ลายเซ็นส่งมอบต้องเซ็นใหม่" "$(asv $VIEW $GA "select (s->>'valid') from jsonb_array_elements($S.app_acct_signatures('job_handover', 'job-1')) s")" "false"
+expect_fail "ลายเซ็นแก้ไม่ได้" "update $S.acct_signatures set signer_name = 'คนอื่น'" "แก้ไขไม่ได้"
+expect_fail "เซ็นเอกสารที่ยกเลิกแล้วไม่ได้" "$(as_sql $ADV $GA "select $S.app_acct_sign('{\"targetKind\":\"document\",\"targetId\":\"$AB\",\"signerRole\":\"customer\",\"signerName\":\"x\",\"imageData\":\"$IMG\"}')")" "ถูกยกเลิก"
+
+echo "== 13) RLS แยกอู่"
+expect_fail "เจ้าของอู่ B เลือกอู่ A → ไม่มีสิทธิ์" "$(as_sql $OB $GA "select $S.app_acct_documents()")" "ไม่มีสิทธิ์"
+expect_str "เจ้าของอู่ B (อู่ที่เลือก = B) เห็นเอกสารของ A 0 แถว (อ่านตาราง)" "$(asv $OB $GB "select count(*) from $S.acct_documents")" "0"
+expect_str "เจ้าของอู่ B เห็นเอกสารอู่ตัวเอง 0 ใบผ่านฟังก์ชัน" "$(asv $OB $GB "select jsonb_array_length($S.app_acct_documents())")" "0"
+expect_fail "อู่ B อ่านเอกสารของ A ด้วยรหัสตรง ๆ ไม่ได้" "$(as_sql $OB $GB "select $S.app_acct_document('$TXID')")" "ไม่พบเอกสาร"
+expect_fail "อู่ B รับชำระเข้าเอกสารของ A ไม่ได้" "$(as_sql $OB $GB "select $S.app_acct_record_payment('{\"docId\":\"$IV3\",\"method\":\"cash\",\"settleAmount\":1}')")" "ไม่พบเอกสาร"
+expect_fail "อู่ B เซ็นใบงานของ A ไม่ได้" "$(as_sql $OB $GB "select $S.app_acct_sign('{\"targetKind\":\"job_intake\",\"targetId\":\"job-1\",\"signerRole\":\"customer\",\"signerName\":\"x\",\"imageData\":\"$IMG\"}')")" "ไม่พบเอกสาร"
+expect_str "ช่างอ่านตารางเอกสารของอู่ตัวเองได้ 0 แถว (RLS)" "$(asv $MECH $GA "select count(*) from $S.acct_documents") $(asv $MECH $GA "select count(*) from $S.acct_payments") $(asv $MECH $GA "select count(*) from $S.acct_signatures")" "0 0 0"
+expect_str "ผู้ชม (viewer) อ่านตารางเอกสารได้" "$(asv $VIEW $GA "select count(*) > 0 from $S.acct_documents")" "t"
+expect_str "อู่ B เริ่มเลขของตัวเองที่ 0001 (แยกตัวนับต่ออู่)" "$(asv $OB $GB "select $S.app_acct_issue('{\"docType\":\"invoice\",\"buyer\":{\"name\":\"x\"},\"lines\":$L1}') ->> 'docNo'")" "IV2612-0001"
+
+echo "== 14) ลบอู่ (คอนโซล) ลบข้อมูลบัญชีตาม (cascade)"
+q -c "$(as_sql $OA $GC "select $S.app_acct_set_settings('$SET_VAT'); select $S.app_acct_issue('{\"docType\":\"tax_invoice_abb\",\"lines\":$L1}');")" >/dev/null
+GCDOC="$(val "select doc_id from $S.acct_documents where garage_id='$GC' limit 1")"
+q -c "$(as_sql $OA $GC "select $S.app_acct_sign('{\"targetKind\":\"document\",\"targetId\":\"$GCDOC\",\"signerRole\":\"customer\",\"signerName\":\"x\",\"imageData\":\"$IMG\"}'); select $S.app_acct_record_payment('{\"docId\":\"$GCDOC\",\"method\":\"cash\",\"settleAmount\":1070}')")" >/dev/null
+q -c "update $S.garages set status = 'suspended' where garage_id = '$GC'" >/dev/null
+expect_ok "ผู้ดูแลแพลตฟอร์มลบอู่ C ที่มีเอกสาร/รับเงิน/ลายเซ็นได้" "$(as_sql $PADM - "select $S.platform_delete_garage('$GC', 'garage-c')")"
+expect_eq "ไม่เหลือข้อมูลบัญชีของอู่ C" "select (select count(*) from $S.acct_documents where garage_id='$GC') + (select count(*) from $S.acct_payments where garage_id='$GC') + (select count(*) from $S.acct_signatures where garage_id='$GC') + (select count(*) from $S.acct_settings where garage_id='$GC')" "0"
+expect_eq "อู่ A ไม่ถูกแตะ" "select count(*) > 90 from $S.acct_documents where garage_id='$GA'" "t"
+
+echo
+echo "สรุป: ผ่าน $pass  ไม่ผ่าน $fail"
+[ "$fail" = 0 ]

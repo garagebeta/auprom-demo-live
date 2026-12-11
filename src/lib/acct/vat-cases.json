@@ -1,0 +1,198 @@
+[
+ {
+  "name": "แยก VAT 7% ค่าแรง+อะไหล่",
+  "vat": true,
+  "rate": 7,
+  "incl": false,
+  "discount": 0,
+  "lines": [
+   {
+    "kind": "labor",
+    "name": "ค่าแรงเคาะพ่นสี",
+    "qty": 1,
+    "unitPrice": 1000
+   },
+   {
+    "kind": "part",
+    "name": "กันชนหน้า",
+    "qty": 2,
+    "unitPrice": 250.25
+   }
+  ],
+  "expect": {
+   "sumLabor": 1000.0,
+   "sumParts": 500.5,
+   "sumOther": 0.0,
+   "base": 1500.5,
+   "vat": 105.04,
+   "total": 1605.54
+  }
+ },
+ {
+  "name": "รวม VAT 100 บาท",
+  "vat": true,
+  "rate": 7,
+  "incl": true,
+  "discount": 0,
+  "lines": [
+   {
+    "kind": "other",
+    "name": "ค่าบริการ",
+    "qty": 1,
+    "unitPrice": 100
+   }
+  ],
+  "expect": {
+   "sumLabor": 0.0,
+   "sumParts": 0.0,
+   "sumOther": 100.0,
+   "base": 93.46,
+   "vat": 6.54,
+   "total": 100.0
+  }
+ },
+ {
+  "name": "รวม VAT 1,070 บาท",
+  "vat": true,
+  "rate": 7,
+  "incl": true,
+  "discount": 0,
+  "lines": [
+   {
+    "kind": "labor",
+    "name": "ค่าแรง",
+    "qty": 1,
+    "unitPrice": 1070
+   }
+  ],
+  "expect": {
+   "sumLabor": 1070.0,
+   "sumParts": 0.0,
+   "sumOther": 0.0,
+   "base": 1000.0,
+   "vat": 70.0,
+   "total": 1070.0
+  }
+ },
+ {
+  "name": "ไม่จด VAT",
+  "vat": false,
+  "rate": 7,
+  "incl": false,
+  "discount": 0,
+  "lines": [
+   {
+    "kind": "part",
+    "name": "น้ำมันเครื่อง",
+    "qty": 3,
+    "unitPrice": 99.99
+   }
+  ],
+  "expect": {
+   "sumLabor": 0.0,
+   "sumParts": 299.97,
+   "sumOther": 0.0,
+   "base": 299.97,
+   "vat": 0.0,
+   "total": 299.97
+  }
+ },
+ {
+  "name": "แยก VAT มีส่วนลด",
+  "vat": true,
+  "rate": 7,
+  "incl": false,
+  "discount": 100,
+  "lines": [
+   {
+    "kind": "labor",
+    "name": "ค่าแรง",
+    "qty": 1,
+    "unitPrice": 2000
+   },
+   {
+    "kind": "part",
+    "name": "ไฟหน้า",
+    "qty": 1,
+    "unitPrice": 1000
+   }
+  ],
+  "expect": {
+   "sumLabor": 2000.0,
+   "sumParts": 1000.0,
+   "sumOther": 0.0,
+   "base": 2900.0,
+   "vat": 203.0,
+   "total": 3103.0
+  }
+ },
+ {
+  "name": "ปัดครึ่งขึ้น VAT 0.035",
+  "vat": true,
+  "rate": 7,
+  "incl": false,
+  "discount": 0,
+  "lines": [
+   {
+    "kind": "other",
+    "name": "น็อต",
+    "qty": 1,
+    "unitPrice": 0.5
+   }
+  ],
+  "expect": {
+   "sumLabor": 0.0,
+   "sumParts": 0.0,
+   "sumOther": 0.5,
+   "base": 0.5,
+   "vat": 0.04,
+   "total": 0.54
+  }
+ },
+ {
+  "name": "จำนวนทศนิยม",
+  "vat": true,
+  "rate": 7,
+  "incl": false,
+  "discount": 0,
+  "lines": [
+   {
+    "kind": "part",
+    "name": "สีพ่น (ลิตร)",
+    "qty": 1.5,
+    "unitPrice": 12.345
+   }
+  ],
+  "expect": {
+   "sumLabor": 0.0,
+   "sumParts": 18.52,
+   "sumOther": 0.0,
+   "base": 18.52,
+   "vat": 1.3,
+   "total": 19.82
+  }
+ },
+ {
+  "name": "รวม VAT อัตรา 10% ที่แก้ได้",
+  "vat": true,
+  "rate": 10,
+  "incl": true,
+  "discount": 50,
+  "lines": [
+   {
+    "kind": "labor",
+    "name": "ค่าแรง",
+    "qty": 1,
+    "unitPrice": 1150
+   }
+  ],
+  "expect": {
+   "sumLabor": 1150.0,
+   "sumParts": 0.0,
+   "sumOther": 0.0,
+   "base": 1000.0,
+   "vat": 100.0,
+   "total": 1100.0
+  }
+ }
+]
