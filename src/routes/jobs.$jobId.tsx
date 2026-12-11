@@ -23,6 +23,7 @@ import { DamageTable, damageAlbum } from "@/components/damage-fields";
 import { InsurerPicker } from "@/components/insurer-picker";
 import { MoneyPayEditor } from "@/components/money-pay";
 import { JobDocs } from "@/components/job-docs";
+import { JobAcctPanel } from "@/components/acct/job-acct-panel";
 import { JobQc } from "@/components/job-qc";
 import { PreQcEditor } from "@/components/pre-qc";
 import { Button } from "@/components/ui/button";
@@ -338,6 +339,8 @@ function JobDetailPage() {
         }
         onNote={(docsNote) => updateJob(job.id, { docsNote })}
       />
+
+      <JobAcctPanel job={job} />
 
       <Card className="grid gap-3 p-4">
         <AlbumManager

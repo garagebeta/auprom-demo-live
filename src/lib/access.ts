@@ -9,6 +9,12 @@ export type GarageAccess = {
   garageId: string | null;
   stockRead: boolean;
   stockWrite: boolean;
+  /** บัญชี (เฉพาะโหมดหลายอู่): เห็นเอกสาร/เงิน — ช่าง ผู้รับเหมา ผู้ตรวจ QC ไม่เห็น */
+  acctRead?: boolean;
+  /** ออกเอกสาร/รับชำระ/เซ็น */
+  acctIssue?: boolean;
+  /** ตั้งค่าภาษีของอู่ (เจ้าของ) */
+  acctOwner?: boolean;
 };
 
 export const LEGACY_ACCESS: GarageAccess = { tenant: false, garageId: null, stockRead: true, stockWrite: true };
@@ -27,6 +33,9 @@ export function readCachedAccess(): GarageAccess {
       // ค่าที่เสีย = ปิด (fail-closed) แต่ไม่มีค่าเลย = โหมดเดิม
       stockRead: v.stockRead === true,
       stockWrite: v.stockWrite === true,
+      acctRead: v.acctRead === true,
+      acctIssue: v.acctIssue === true,
+      acctOwner: v.acctOwner === true,
     };
   } catch {
     return LEGACY_ACCESS;

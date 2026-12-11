@@ -13,6 +13,7 @@ import {
   Package,
   BarChart3,
   BookOpen,
+  ReceiptText,
   History,
   Building2,
 } from "lucide-react";
@@ -29,7 +30,7 @@ import { recordAccessFn, loadDeviceSeatFn, saveDeviceSeatFn } from "@/lib/device
 import { clearDeviceLabel, deviceClientId, deviceDisplayName, markDeviceSeatChecked, readDeviceLabel, saveDeviceLabel, subscribeDeviceLabel } from "@/lib/device-label";
 
 const SIDE_NAV: Array<{
-  to: "/" | "/board" | "/intake" | "/queue" | "/albums" | "/sheet" | "/reports" | "/history" | "/accounts" | "/stock";
+  to: "/" | "/board" | "/intake" | "/queue" | "/albums" | "/sheet" | "/reports" | "/history" | "/accounts" | "/billing" | "/stock";
   label: string;
   short: string;
   icon: typeof LayoutDashboard;
@@ -44,6 +45,7 @@ const SIDE_NAV: Array<{
   { to: "/reports", label: "รายงาน", short: "รายงาน", icon: BarChart3 },
   { to: "/history", label: "ประวัติการแก้ไข", short: "ประวัติ", icon: History },
   { to: "/accounts", label: "บัญชี", short: "บัญชี", icon: BookOpen },
+  { to: "/billing", label: "เอกสารขาย-ภาษี", short: "ภาษี", icon: ReceiptText },
   { to: "/stock", label: "ตัดสต็อก-อะไหล่", short: "สต็อก", icon: Package },
 ];
 
@@ -102,7 +104,8 @@ export function AppShell({ children }: { children: ReactNode }) {
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const access = useGarage((s) => s.access);
   // ช่าง/ผู้รับเหมา (ไม่มีสิทธิ์อ่านสต็อก) ไม่เห็นเมนูสต็อกเลย
-  const nav = SIDE_NAV.filter((item) => item.to !== "/stock" || access.stockRead);
+  // เอกสารขาย-ภาษี: เฉพาะโหมดหลายอู่และบทบาทที่เห็นเงิน
+  const nav = SIDE_NAV.filter((item) => (item.to !== "/stock" || access.stockRead) && (item.to !== "/billing" || access.acctRead));
   const shop = useGarage((s) => s.shop);
   const cloudNote = useGarage((s) => s.cloudNote);
   const user = useCurrentUser();

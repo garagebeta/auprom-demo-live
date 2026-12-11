@@ -300,6 +300,16 @@ export function stockAccess(dir: TenantDirectory | null, garageId: string | null
   return { read: can(dir, garageId, null, "stock_read"), write: can(dir, garageId, null, "stock") };
 }
 
+/**
+ * บัญชี (เอกสารขาย/รับชำระ/รายงานเงิน) — เฉพาะโหมดหลายอู่ ; ต้องตรง _acct_guard ใน migration
+ * read = money_read (ช่าง/ผู้รับเหมา/ผู้ตรวจ QC ไม่เห็น) ; issue = write ; owner = ตั้งค่าภาษีของอู่
+ */
+export type AcctAccess = { read: boolean; issue: boolean; owner: boolean };
+export function acctAccess(dir: TenantDirectory | null, garageId: string | null | undefined): AcctAccess {
+  if (!dir || !garageId) return { read: false, issue: false, owner: false };
+  return { read: can(dir, garageId, null, "money_read"), issue: can(dir, garageId, null, "write"), owner: can(dir, garageId, null, "owner") };
+}
+
 type StockShop = { stockItems?: unknown[]; stockMoves?: unknown[] };
 
 /** ตัดสต็อกออกจากข้อมูลร้านที่จะส่งให้ผู้ใช้ที่ไม่มีสิทธิ์อ่าน */

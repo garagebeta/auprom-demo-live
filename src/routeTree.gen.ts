@@ -13,6 +13,7 @@ import { Route as IndexRouteImport } from './routes/index'
 import { Route as AccountsRouteImport } from './routes/accounts'
 import { Route as AlbumsRouteImport } from './routes/albums'
 import { Route as BenzRouteImport } from './routes/benz'
+import { Route as BillingRouteImport } from './routes/billing'
 import { Route as BoardRouteImport } from './routes/board'
 import { Route as CustomersRouteImport } from './routes/customers'
 import { Route as GaragesRouteImport } from './routes/garages'
@@ -28,6 +29,7 @@ import { Route as JobsJobIdRouteImport } from './routes/jobs.$jobId'
 import { Route as ApiAuthSplatRouteImport } from './routes/api/auth/$'
 import { Route as ApiDemoMediaImportRouteImport } from './routes/api/demo/media-import'
 import { Route as ApiDriveCallbackRouteImport } from './routes/api/drive/callback'
+import { Route as PrintAcctDocIdRouteImport } from './routes/print.acct.$docId'
 import { Route as PrintIntakeJobIdRouteImport } from './routes/print.intake.$jobId'
 import { Route as PrintInvoiceJobIdRouteImport } from './routes/print.invoice.$jobId'
 
@@ -49,6 +51,11 @@ const AlbumsRoute = AlbumsRouteImport.update({
 const BenzRoute = BenzRouteImport.update({
   id: '/benz',
   path: '/benz',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const BillingRoute = BillingRouteImport.update({
+  id: '/billing',
+  path: '/billing',
   getParentRoute: () => rootRouteImport,
 } as any)
 const BoardRoute = BoardRouteImport.update({
@@ -126,6 +133,11 @@ const ApiDriveCallbackRoute = ApiDriveCallbackRouteImport.update({
   path: '/api/drive/callback',
   getParentRoute: () => rootRouteImport,
 } as any)
+const PrintAcctDocIdRoute = PrintAcctDocIdRouteImport.update({
+  id: '/print/acct/$docId',
+  path: '/print/acct/$docId',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const PrintIntakeJobIdRoute = PrintIntakeJobIdRouteImport.update({
   id: '/print/intake/$jobId',
   path: '/print/intake/$jobId',
@@ -142,6 +154,7 @@ export interface FileRoutesByFullPath {
   '/accounts': typeof AccountsRoute
   '/albums': typeof AlbumsRoute
   '/benz': typeof BenzRoute
+  '/billing': typeof BillingRoute
   '/board': typeof BoardRoute
   '/customers': typeof CustomersRoute
   '/garages': typeof GaragesRoute
@@ -157,6 +170,7 @@ export interface FileRoutesByFullPath {
   '/api/auth/$': typeof ApiAuthSplatRoute
   '/api/demo/media-import': typeof ApiDemoMediaImportRoute
   '/api/drive/callback': typeof ApiDriveCallbackRoute
+  '/print/acct/$docId': typeof PrintAcctDocIdRoute
   '/print/intake/$jobId': typeof PrintIntakeJobIdRoute
   '/print/invoice/$jobId': typeof PrintInvoiceJobIdRoute
 }
@@ -165,6 +179,7 @@ export interface FileRoutesByTo {
   '/accounts': typeof AccountsRoute
   '/albums': typeof AlbumsRoute
   '/benz': typeof BenzRoute
+  '/billing': typeof BillingRoute
   '/board': typeof BoardRoute
   '/customers': typeof CustomersRoute
   '/garages': typeof GaragesRoute
@@ -180,6 +195,7 @@ export interface FileRoutesByTo {
   '/api/auth/$': typeof ApiAuthSplatRoute
   '/api/demo/media-import': typeof ApiDemoMediaImportRoute
   '/api/drive/callback': typeof ApiDriveCallbackRoute
+  '/print/acct/$docId': typeof PrintAcctDocIdRoute
   '/print/intake/$jobId': typeof PrintIntakeJobIdRoute
   '/print/invoice/$jobId': typeof PrintInvoiceJobIdRoute
 }
@@ -189,6 +205,7 @@ export interface FileRoutesById {
   '/accounts': typeof AccountsRoute
   '/albums': typeof AlbumsRoute
   '/benz': typeof BenzRoute
+  '/billing': typeof BillingRoute
   '/board': typeof BoardRoute
   '/customers': typeof CustomersRoute
   '/garages': typeof GaragesRoute
@@ -204,6 +221,7 @@ export interface FileRoutesById {
   '/api/auth/$': typeof ApiAuthSplatRoute
   '/api/demo/media-import': typeof ApiDemoMediaImportRoute
   '/api/drive/callback': typeof ApiDriveCallbackRoute
+  '/print/acct/$docId': typeof PrintAcctDocIdRoute
   '/print/intake/$jobId': typeof PrintIntakeJobIdRoute
   '/print/invoice/$jobId': typeof PrintInvoiceJobIdRoute
 }
@@ -214,6 +232,7 @@ export interface FileRouteTypes {
     | '/accounts'
     | '/albums'
     | '/benz'
+    | '/billing'
     | '/board'
     | '/customers'
     | '/garages'
@@ -229,6 +248,7 @@ export interface FileRouteTypes {
     | '/api/auth/$'
     | '/api/demo/media-import'
     | '/api/drive/callback'
+    | '/print/acct/$docId'
     | '/print/intake/$jobId'
     | '/print/invoice/$jobId'
   fileRoutesByTo: FileRoutesByTo
@@ -237,6 +257,7 @@ export interface FileRouteTypes {
     | '/accounts'
     | '/albums'
     | '/benz'
+    | '/billing'
     | '/board'
     | '/customers'
     | '/garages'
@@ -252,6 +273,7 @@ export interface FileRouteTypes {
     | '/api/auth/$'
     | '/api/demo/media-import'
     | '/api/drive/callback'
+    | '/print/acct/$docId'
     | '/print/intake/$jobId'
     | '/print/invoice/$jobId'
   id:
@@ -260,6 +282,7 @@ export interface FileRouteTypes {
     | '/accounts'
     | '/albums'
     | '/benz'
+    | '/billing'
     | '/board'
     | '/customers'
     | '/garages'
@@ -275,6 +298,7 @@ export interface FileRouteTypes {
     | '/api/auth/$'
     | '/api/demo/media-import'
     | '/api/drive/callback'
+    | '/print/acct/$docId'
     | '/print/intake/$jobId'
     | '/print/invoice/$jobId'
   fileRoutesById: FileRoutesById
@@ -284,6 +308,7 @@ export interface RootRouteChildren {
   AccountsRoute: typeof AccountsRoute
   AlbumsRoute: typeof AlbumsRoute
   BenzRoute: typeof BenzRoute
+  BillingRoute: typeof BillingRoute
   BoardRoute: typeof BoardRoute
   CustomersRoute: typeof CustomersRoute
   GaragesRoute: typeof GaragesRoute
@@ -299,6 +324,7 @@ export interface RootRouteChildren {
   ApiAuthSplatRoute: typeof ApiAuthSplatRoute
   ApiDemoMediaImportRoute: typeof ApiDemoMediaImportRoute
   ApiDriveCallbackRoute: typeof ApiDriveCallbackRoute
+  PrintAcctDocIdRoute: typeof PrintAcctDocIdRoute
   PrintIntakeJobIdRoute: typeof PrintIntakeJobIdRoute
   PrintInvoiceJobIdRoute: typeof PrintInvoiceJobIdRoute
 }
@@ -331,6 +357,13 @@ declare module '@tanstack/react-router' {
       path: '/benz'
       fullPath: '/benz'
       preLoaderRoute: typeof BenzRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/billing': {
+      id: '/billing'
+      path: '/billing'
+      fullPath: '/billing'
+      preLoaderRoute: typeof BillingRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/board': {
@@ -438,6 +471,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiDriveCallbackRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/print/acct/$docId': {
+      id: '/print/acct/$docId'
+      path: '/print/acct/$docId'
+      fullPath: '/print/acct/$docId'
+      preLoaderRoute: typeof PrintAcctDocIdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/print/intake/$jobId': {
       id: '/print/intake/$jobId'
       path: '/print/intake/$jobId'
@@ -460,6 +500,7 @@ const rootRouteChildren: RootRouteChildren = {
   AccountsRoute: AccountsRoute,
   AlbumsRoute: AlbumsRoute,
   BenzRoute: BenzRoute,
+  BillingRoute: BillingRoute,
   BoardRoute: BoardRoute,
   CustomersRoute: CustomersRoute,
   GaragesRoute: GaragesRoute,
@@ -475,6 +516,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiAuthSplatRoute: ApiAuthSplatRoute,
   ApiDemoMediaImportRoute: ApiDemoMediaImportRoute,
   ApiDriveCallbackRoute: ApiDriveCallbackRoute,
+  PrintAcctDocIdRoute: PrintAcctDocIdRoute,
   PrintIntakeJobIdRoute: PrintIntakeJobIdRoute,
   PrintInvoiceJobIdRoute: PrintInvoiceJobIdRoute,
 }

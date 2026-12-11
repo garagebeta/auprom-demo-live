@@ -20,6 +20,7 @@ import {
   redactStock,
   scopeOwnerToGarage,
   stockAccess,
+  acctAccess,
   storageFolderFor,
   type TenantDirectory,
 } from "@/lib/tenant/tenant";
@@ -363,6 +364,13 @@ export function stockAccessOf(owner: ShopOwner) {
   return stockAccess(owner.tenant ?? null, owner.garageId);
 }
 
+function acctFlags(owner: ShopOwner) {
+  const a = acctAccess(owner.tenant ?? null, owner.garageId);
+  // ระบบบัญชีอยู่ในฐานข้อมูลหลายอู่เท่านั้น
+  const on = mtEnabled() && Boolean(owner.garageId);
+  return { acctRead: on && a.read, acctIssue: on && a.issue, acctOwner: on && a.owner };
+}
+
 /** สิทธิ์ที่ส่งให้หน้าจอซ่อนเมนู/ปุ่ม (ไม่ใช่ตัวบังคับ — ตัวบังคับคือ blobForOwner / writeBlob) */
 export function accessOf(owner: ShopOwner) {
   const a = stockAccessOf(owner);
@@ -371,6 +379,7 @@ export function accessOf(owner: ShopOwner) {
     garageId: owner.garageId ?? null,
     stockRead: a.read,
     stockWrite: a.write,
+    ...acctFlags(owner),
   };
 }
 

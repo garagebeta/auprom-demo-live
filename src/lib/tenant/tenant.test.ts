@@ -16,6 +16,7 @@ import {
   parsePlatformAdmins,
   redactStock,
   stockAccess,
+  acctAccess,
   storageFolderFor,
   withGarageMembership,
   can,
@@ -373,4 +374,23 @@ test("canSaveJob: ทุกบทบาทรวมช่าง/ผู้รั�
     assert.equal(canWriteGarage(dirOf(role), GA), false, role);
   }
   assert.deepEqual(stockAccess(dirOf("viewer"), GA), { read: true, write: false });
+});
+
+test("acctAccess: ช่าง/ผู้รับเหมา/ผู้ตรวจ QC ไม่เห็นบัญชี ; viewer อ่านอย่างเดียว ; ตั้งค่าภาษีเฉพาะเจ้าของ ; โหมดเดิมปิด", () => {
+  const exp: Record<string, [boolean, boolean, boolean]> = {
+    owner: [true, true, true],
+    manager: [true, true, false],
+    creator: [true, true, false],
+    accountant: [true, true, false],
+    advisor: [true, true, false],
+    viewer: [true, false, false],
+    qc_inspector: [false, false, false],
+    mechanic: [false, false, false],
+    contractor: [false, false, false],
+  };
+  for (const [role, [read, issue, owner]] of Object.entries(exp)) {
+    assert.deepEqual(acctAccess(dirOf(role as never), GA), { read, issue, owner }, role);
+  }
+  assert.deepEqual(acctAccess(null, GA), { read: false, issue: false, owner: false });
+  assert.deepEqual(acctAccess(dirOf("owner"), null), { read: false, issue: false, owner: false });
 });
