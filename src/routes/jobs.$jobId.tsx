@@ -67,6 +67,7 @@ import {
   toDateInput,
 } from "@/lib/format";
 import { jobPreQcItems } from "@/lib/qc";
+import { seesJobCost } from "@/lib/access";
 import { clerkNames, customerOf, useGarage } from "@/lib/store";
 import { usePhotoUploadBusy } from "@/lib/photo-upload-busy";
 import type { Job, JobStatus, MoneyNote, ShopInfo } from "@/lib/types";
@@ -113,6 +114,7 @@ function JobDetailPage() {
   const addClaim = useGarage((s) => s.addClaim);
   const updateClaim = useGarage((s) => s.updateClaim);
   const removeClaim = useGarage((s) => s.removeClaim);
+  const showCost = seesJobCost(useGarage((s) => s.access));
   const [historyOpen, setHistoryOpen] = useState(false);
   const [tab, setTab] = useState<"work" | "money">("work");
   const [claimView, setClaimView] = useState<"total" | "split">("split");
@@ -386,7 +388,7 @@ function JobDetailPage() {
             tab === "money" ? "bg-surface text-foreground shadow-border" : "text-muted",
           )}
         >
-          {job.jobType === "insurance" ? "เคลม / กำไร" : "ต้นทุน / กำไร"}
+          {job.jobType === "insurance" ? (showCost ? "เคลม / กำไร" : "เคลม / รับเงิน") : showCost ? "ต้นทุน / กำไร" : "รับเงิน"}
         </button>
       </div>
 
@@ -578,6 +580,7 @@ function JobDetailPage() {
                 setClaimView("split");
                 toast.success("เพิ่มใบเคลมแล้ว");
               }}
+              showCost={showCost}
               onUpdate={(claimId, patch) => updateClaim(job.id, claimId, patch)}
               onRemove={(claimId) => {
                 removeClaim(job.id, claimId);
@@ -593,6 +596,8 @@ function JobDetailPage() {
                   ยังไม่มีใบเคลม — กรอกยอดรวมคันนี้ได้เลย หรือเพิ่มใบเคลมด้านบนเพื่อแยกแต่ละใบ
                 </p>
               ) : null}
+              {showCost ? (
+                <>
               <Field label="ต้นทุนอื่น">
                 <MoneyInput value={job.costOther || 0} onChange={(costOther) => updateJob(job.id, { costOther })} />
               </Field>
@@ -603,7 +608,9 @@ function JobDetailPage() {
                   placeholder="เช่น ค่าขนส่ง ค่าสี"
                 />
               </Field>
-              <Field label={job.jobType === "insurance" ? "ราคาอู่เสนอ" : cashCustomerLinesNet(job) > 0 ? "ราคาตามรายการ" : "ราคาเสนอลูกค้า"} hint={job.jobType === "cash" ? (cashCustomerLinesNet(job) > 0 ? "ใช้ยอดจากตารางรายการและราคา ใบแจ้งหนี้และสรุปใช้ตัวเลขนี้" : "ใช้เมื่อยังไม่ใส่ราคารายการ ถ้าใส่ราคาลูกค้าในตารางแล้ว ใบแจ้งหนี้ใช้ราคารายการ") : "บันทึกไว้ได้ แต่ไม่นำไปคิดกำไร"}>
+                </>
+              ) : null}
+              <Field label={job.jobType === "insurance" ? "ราคาอู่เสนอ" : cashCustomerLinesNet(job) > 0 ? "ราคาตามรายการ" : "ราคาเสนอลูกค้า"} hint={job.jobType === "cash" ? (cashCustomerLinesNet(job) > 0 ? "ใช้ยอดจากตารางรายการและราคา ใบแจ้งหนี้และสรุปใช้ตัวเลขนี้" : "ใช้เมื่อยังไม่ใส่ราคารายการ ถ้าใส่ราคาลูกค้าในตารางแล้ว ใบแจ้งหนี้ใช้ราคารายการ") : showCost ? "บันทึกไว้ได้ แต่ไม่นำไปคิดกำไร" : undefined}>
                 {job.jobType === "cash" && cashCustomerLinesNet(job) > 0 ? (
                   <Input readOnly value={String(cashCustomerLinesNet(job))} aria-label="ราคาตามรายการ" />
                 ) : (
@@ -650,7 +657,9 @@ function JobDetailPage() {
               <p className="text-xs text-muted col-span-full">
                 {claims.length > 1
                   ? `สรุปทั้งคันใช้รวมยอด EMCS จาก ${claims.length} เคลม (${baht(claimsApprovedSum(job))}) ไม่ใช้ตัวเลขในช่องนี้ถ้าไม่ตรงกับผลรวม`
-                  : "ใช้ยอดนี้คิดกำไรทั้งคัน ถ้าว่างจะรวมประกันอนุมัติจากแต่ละใบเคลม ไม่ใช้ราคาอู่เสนอ"}
+                  : showCost
+                    ? "ใช้ยอดนี้คิดกำไรทั้งคัน ถ้าว่างจะรวมประกันอนุมัติจากแต่ละใบเคลม ไม่ใช้ราคาอู่เสนอ"
+                    : "ถ้าว่างจะรวมประกันอนุมัติจากแต่ละใบเคลม ไม่ใช้ราคาอู่เสนอ"}
               </p>
             </Card>
           )}
@@ -669,17 +678,19 @@ function JobDetailPage() {
               onChange={(patch) => updateJob(job.id, patch)}
             />
           )}
-          <PartsCost job={job} onChange={(patch) => updateJob(job.id, patch)} />
+          <PartsCost job={job} showCost={showCost} onChange={(patch) => updateJob(job.id, patch)} />
+          {showCost ? (
           <div className="auto-grid auto-grid-lg grid min-w-0 gap-3">
             <LaborCost job={job} onChange={(patch) => updateJob(job.id, patch)} />
           </div>
+          ) : null}
           {job.jobType === "cash" || !hasClaims ? (
             <ExtraCharges
               job={job}
               onChange={(charges) => updateJob(job.id, { charges })}
             />
           ) : null}
-          <MoneySummary job={job} />
+          <MoneySummary job={job} showCost={showCost} />
         </div>
       )}
 
@@ -774,7 +785,7 @@ function ExtraCharges({ job, onChange }: { job: Job; onChange: (charges: MoneyNo
   );
 }
 
-function MoneySummary({ job }: { job: Job }) {
+function MoneySummary({ job, showCost }: { job: Job; showCost: boolean }) {
   const [sideOpen, setSideOpen] = useState(false);
   const cashAddon = cashAddonOf(job);
   const parts = partsCostOf(job) + cashAddon.parts;
@@ -805,7 +816,7 @@ function MoneySummary({ job }: { job: Job }) {
       <div>
         <h3 className="font-display font-semibold">สรุปยอด</h3>
         <p className="text-sm text-muted">
-          {split ? `รวมยอด EMCS จาก ${claimRows.length} เคลม · ค่าเพิ่มบวกกำไร ไม่รวมในต้นทุน` : "ค่าเพิ่มบวกกำไร ไม่รวมในต้นทุน"}
+          {split ? `รวมยอด EMCS จาก ${claimRows.length} เคลม${showCost ? " · ค่าเพิ่มบวกกำไร ไม่รวมในต้นทุน" : ""}` : showCost ? "ค่าเพิ่มบวกกำไร ไม่รวมในต้นทุน" : "ค่าเพิ่มคิดแยกจากยอดรับ"}
         </p>
       </div>
       <div className="auto-grid grid gap-3">
@@ -846,7 +857,8 @@ function MoneySummary({ job }: { job: Job }) {
             <p className="mt-2 text-xs text-muted">ช่องทั้งคันกรอกไว้ {baht(manual)} — สรุปใช้ผลรวม {claimRows.length} เคลมให้ตรง EMCS</p>
           ) : null}
         </div>
-        <div className="rounded-xl bg-surface-2 p-3">
+        {showCost ? (
+        <div className="rounded-xl bg-surface-2 p-3" data-testid="job-cost-summary">
           <p className="text-xs font-medium text-muted">ต้นทุน</p>
           <dl className="mt-2 grid gap-1.5">
             <SummaryLine label="อะไหล่" value={baht(parts)} />
@@ -855,13 +867,16 @@ function MoneySummary({ job }: { job: Job }) {
             <SummaryLine label="รวมต้นทุน" value={baht(cost)} strong />
           </dl>
         </div>
+        ) : null}
       </div>
-      <div className="flex items-center justify-between gap-3 rounded-xl border border-border px-3 py-3">
+      {showCost ? (
+      <div className="flex items-center justify-between gap-3 rounded-xl border border-border px-3 py-3" data-testid="job-profit">
         <p className="text-sm font-medium">กำไร/ขาดทุน</p>
         <p className={cn("font-display tabular text-2xl font-semibold", job.status === "recovered" ? "text-muted" : profit >= 0 ? "text-ok" : "text-danger")}>
           {job.status === "recovered" ? "ไม่คิด" : baht(profit)}
         </p>
       </div>
+      ) : null}
     </Card>
   );
 }

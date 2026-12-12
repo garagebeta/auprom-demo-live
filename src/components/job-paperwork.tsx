@@ -18,7 +18,7 @@ export function JobPaperwork({
       <header className="grid gap-1">
         <h2 className="font-display text-xl font-semibold">เอกสารของใบงานนี้</h2>
         <p className="text-sm text-muted">
-          ใบรับรถ ใบเสนอราคา ใบแจ้งหนี้ ไฟล์แนบ และเอกสารภาษีอยู่ด้วยกัน จากแถวเดียวกันแชร์ พิมพ์ เพิ่ม ลบ และแก้ไขได้
+          ใบรับรถ ใบเสนอราคา ใบแจ้งหนี้ ไฟล์แนบ และเอกสารภาษีอยู่ด้วยกัน จากแถวเดียวกันแชร์ พิมพ์ เพิ่ม ลบ และแก้ไขหัวเอกสารได้โดยไม่เปิดหน้าพิมพ์
         </p>
       </header>
       <JobDocGroup job={job} />

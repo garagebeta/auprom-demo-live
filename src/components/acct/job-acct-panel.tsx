@@ -13,6 +13,7 @@ import { acctCancelFn, acctDocumentsFn, acctPartiesFn, acctSettingsFn } from "@/
 import { errText, money } from "@/lib/acct/client";
 import { jobMargin } from "@/lib/acct/reports";
 import { DOC_TYPE_LABEL, PAY_STATUS_LABEL, type AcctDoc, type DocType } from "@/lib/acct/types";
+import { seesJobCost } from "@/lib/access";
 import { jobActualRevenue, jobCost } from "@/lib/format";
 import { stockMovesOf } from "@/lib/stock";
 import { customerOf, useGarage } from "@/lib/store";
@@ -22,7 +23,7 @@ import type { Job } from "@/lib/types";
 export function JobAcctPanel({ job }: { job: Job }) {
   const access = useGarage((s) => s.access);
   if (!access.acctRead) return null;
-  return <Panel job={job} canIssue={Boolean(access.acctIssue)} showMargin={access.stockRead} />;
+  return <Panel job={job} canIssue={Boolean(access.acctIssue)} showMargin={access.stockRead && seesJobCost(access)} />;
 }
 
 function Panel({ job, canIssue, showMargin }: { job: Job; canIssue: boolean; showMargin: boolean }) {

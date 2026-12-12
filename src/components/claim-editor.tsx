@@ -44,6 +44,7 @@ export function ClaimSheets({
   onAdd,
   onUpdate,
   onRemove,
+  showCost = true,
 }: {
   job: Job;
   view: "total" | "split";
@@ -51,6 +52,7 @@ export function ClaimSheets({
   onAdd: () => void;
   onUpdate: (claimId: string, patch: Partial<InsuranceClaim>) => void;
   onRemove: (claimId: string) => void;
+  showCost?: boolean;
 }) {
   const claims = jobClaims(job);
   const updateJob = useGarage((s) => s.updateJob);
@@ -66,7 +68,7 @@ export function ClaimSheets({
       <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <h2 className="font-display font-semibold">ใบเคลม {claims.length} ใบ</h2>
-          <p className="mt-1 text-sm text-muted">รถคันนี้แยกใบได้ — กำไรและสถานะเงินของแต่ละใบ</p>
+          <p className="mt-1 text-sm text-muted">{showCost ? "รถคันนี้แยกใบได้ — กำไรและสถานะเงินของแต่ละใบ" : "รถคันนี้แยกใบได้ — สถานะเงินของแต่ละใบ"}</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <div className="grid grid-cols-2 gap-1 rounded-xl bg-surface-2 p-1">
@@ -109,7 +111,7 @@ export function ClaimSheets({
         </div>
       </div>
       <DocExtras job={job} />
-      {lines.length > 0 ? <CashWork job={job} onChange={(patch) => updateJob(job.id, patch)} /> : null}
+      {lines.length > 0 ? <CashWork job={job} showCost={showCost} onChange={(patch) => updateJob(job.id, patch)} /> : null}
 
       {claims.length === 0 ? (
         <p className="rounded-xl bg-surface p-6 text-center text-sm text-muted shadow-border">
@@ -125,7 +127,7 @@ export function ClaimSheets({
                 <th className="px-3 py-2.5 font-medium">สถานะเงิน</th>
                 <th className="px-3 py-2.5 font-medium">นัดรับเงิน</th>
                 <th className="px-3 py-2.5 text-right font-medium">ประกันอนุมัติ</th>
-                <th className="px-3 py-2.5 text-right font-medium">กำไร</th>
+                {showCost ? <th className="px-3 py-2.5 text-right font-medium">กำไร</th> : null}
                 <th className="px-3 py-2.5 text-right font-medium">ค้างรับ</th>
               </tr>
             </thead>
@@ -152,6 +154,7 @@ export function ClaimSheets({
                       {claim.paymentDueAt || "—"}
                     </td>
                     <td className="tabular px-3 py-2.5 text-right">{baht(claim.paidAmount || 0)}</td>
+                    {showCost ? (
                     <td
                       className={cn(
                         "tabular px-3 py-2.5 text-right font-medium",
@@ -160,6 +163,7 @@ export function ClaimSheets({
                     >
                       {baht(profit)}
                     </td>
+                    ) : null}
                     <td className="tabular px-3 py-2.5 text-right">{baht(claimOutstanding(claim))}</td>
                   </tr>
                 );
@@ -174,6 +178,7 @@ export function ClaimSheets({
             index={index}
             claim={claim}
             job={job}
+            showCost={showCost}
             onChange={(patch) => onUpdate(claim.id, patch)}
             onRemove={() => onRemove(claim.id)}
             canRemove={claims.length > 0}
@@ -191,6 +196,7 @@ function ClaimCard({
   onChange,
   onRemove,
   canRemove,
+  showCost,
 }: {
   index: number;
   claim: InsuranceClaim;
@@ -198,6 +204,7 @@ function ClaimCard({
   onChange: (patch: Partial<InsuranceClaim>) => void;
   onRemove: () => void;
   canRemove: boolean;
+  showCost: boolean;
 }) {
   const shop = useGarage((s) => s.shop);
   const preset =
@@ -229,7 +236,7 @@ function ClaimCard({
           <p className="font-display font-semibold">{preset || claim.title || "ใบเคลม"}</p>
           {open ? null : (
             <p className="mt-1 text-sm text-muted">
-              {claim.claimNumber ? `เลขเคลม ${claim.claimNumber} · ` : ""}ค่าเพิ่ม {baht(side)} · กำไร {baht(profit)} · กดเพื่อเปิด
+              {claim.claimNumber ? `เลขเคลม ${claim.claimNumber} · ` : ""}ค่าเพิ่ม {baht(side)}{showCost ? ` · กำไร ${baht(profit)}` : ""} · กดเพื่อเปิด
             </p>
           )}
         </div>
@@ -336,6 +343,8 @@ function ClaimCard({
       </div>
 
       <div className="auto-grid grid gap-3">
+        {showCost ? (
+          <>
         <Field label="ต้นทุนอื่น">
           <MoneyInput value={claim.costOther || 0} onChange={(costOther) => onChange({ costOther })} />
         </Field>
@@ -346,7 +355,9 @@ function ClaimCard({
             placeholder="เช่น ค่าขนส่ง ค่าสี"
           />
         </Field>
-        <Field label="ราคาอู่เสนอ" hint="ไม่นำไปคิดกำไร">
+          </>
+        ) : null}
+        <Field label="ราคาอู่เสนอ" hint={showCost ? "ไม่นำไปคิดกำไร" : undefined}>
           <MoneyInput value={claim.quotedPrice || 0} onChange={(quotedPrice) => onChange({ quotedPrice })} />
         </Field>
         <Field label="ส่วนลด">
@@ -391,6 +402,7 @@ function ClaimCard({
         />
       </Field>
 
+      {showCost ? (
       <div className="auto-grid grid gap-3 border-t border-border pt-4">
         <Field label="ต้นทุนอะไหล่">
           <MoneyInput value={claim.costParts || 0} onChange={(costParts) => onChange({ costParts })} />
@@ -399,20 +411,25 @@ function ClaimCard({
           <MoneyInput value={claim.costLabor || 0} onChange={(costLabor) => onChange({ costLabor })} />
         </Field>
       </div>
+      ) : null}
 
       <div className="auto-grid auto-grid-sm grid gap-2">
+        {showCost ? (
         <div className="rounded-xl bg-surface-2 px-3 py-2">
           <p className="text-xs text-muted">ต้นทุน</p>
           <p className="tabular text-sm font-semibold">{baht(claimCost(claim))}</p>
         </div>
+        ) : null}
         <div className="rounded-xl bg-surface-2 px-3 py-2">
           <p className="text-xs text-muted">ประกันอนุมัติ</p>
           <p className="tabular text-sm font-semibold">{baht(claim.paidAmount || 0)}</p>
         </div>
+        {showCost ? (
         <div className="rounded-xl bg-surface-2 px-3 py-2">
           <p className="text-xs text-muted">กำไร/ขาดทุน</p>
           <p className={cn("tabular text-sm font-semibold", profit >= 0 ? "text-ok" : "text-danger")}>{baht(profit)}</p>
         </div>
+        ) : null}
       </div>
 
       {canRemove ? (

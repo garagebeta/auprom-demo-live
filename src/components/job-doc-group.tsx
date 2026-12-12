@@ -12,6 +12,7 @@ import { invoiceReady, money2 } from "@/lib/print-docs";
 import { useGarage } from "@/lib/store";
 import type { Job } from "@/lib/types";
 import { addExtraInvoice, addExtraQuote, hideQuote, removeExtraQuote, renameExtraInvoice, renameExtraQuote, showQuote, skipInvoice } from "@/lib/doc-actions";
+import { JobDocEditor, type DocEdit } from "@/components/job-doc-editors";
 
 export function JobDocGroup({ job }: { job: Job }) {
   return DOC_FEATURES_ON ? <JobDocGroupInner job={job} /> : null;
@@ -20,6 +21,7 @@ export function JobDocGroup({ job }: { job: Job }) {
 function JobDocGroupInner({ job }: { job: Job }) {
   const rows = useInvoiceRows(job);
   const ready = invoiceReady(job.status);
+  const [edit, setEdit] = useState<DocEdit | null>(null);
   const updateJob = useGarage((s) => s.updateJob);
   const removeClaim = useGarage((s) => s.removeClaim);
   const addClaim = useGarage((s) => s.addClaim);
@@ -36,8 +38,8 @@ function JobDocGroupInner({ job }: { job: Job }) {
       <p className="flex items-center gap-2 font-display font-semibold"><FileText className="size-4" />เอกสาร</p>
       <div className="flex flex-wrap items-center gap-2 rounded-xl bg-surface-2 px-3 py-2" data-testid="doc-intake-row">
         <p className="flex min-w-0 flex-1 items-center gap-2 text-sm font-medium"><ClipboardList className="size-4" />ใบรับรถ + ข้อตกลง</p>
-        <Button asChild size="sm" variant="outline" data-testid="edit-intake">
-          <Link to="/print/intake/$jobId" params={{ jobId: job.id }}><Pencil className="size-4" />แก้ไข</Link>
+        <Button type="button" size="sm" variant="outline" data-testid="edit-intake" onClick={() => setEdit({ kind: "intake" })}>
+          <Pencil className="size-4" />แก้ไข
         </Button>
         <Button asChild size="sm" variant="outline" data-testid="open-intake-print">
           <Link to="/print/intake/$jobId" params={{ jobId: job.id }}><Printer className="size-4" />พิมพ์</Link>
@@ -49,8 +51,8 @@ function JobDocGroupInner({ job }: { job: Job }) {
       {!job.quoteHidden ? (
       <div className="flex flex-wrap items-center gap-2 rounded-xl bg-surface-2 px-3 py-2" data-testid="doc-quote-row">
         <p className="flex min-w-0 flex-1 items-center gap-2 text-sm font-medium"><ReceiptText className="size-4" />ใบเสนอราคา</p>
-        <Button asChild size="sm" variant="outline" data-testid="edit-quote">
-          <Link to="/print/invoice/$jobId" params={{ jobId: job.id }} search={{ doc: "quote" }}><Pencil className="size-4" />แก้ไข</Link>
+        <Button type="button" size="sm" variant="outline" data-testid="edit-quote" onClick={() => setEdit({ kind: "quote" })}>
+          <Pencil className="size-4" />แก้ไข
         </Button>
         <Button asChild size="sm" variant="outline" data-testid="open-quote-print">
           <Link to="/print/invoice/$jobId" params={{ jobId: job.id }} search={{ doc: "quote" }}><Printer className="size-4" />พิมพ์</Link>
@@ -71,8 +73,8 @@ function JobDocGroupInner({ job }: { job: Job }) {
               toast.success("แก้ชื่อใบเสนอราคาแล้ว");
             }}
           />
-          <Button asChild size="sm" variant="outline">
-            <Link to="/print/invoice/$jobId" params={{ jobId: job.id }} search={{ doc: "quote", q: row.id }}><Pencil className="size-4" />แก้ไข</Link>
+          <Button type="button" size="sm" variant="outline" onClick={() => setEdit({ kind: "quote", quoteId: row.id })}>
+            <Pencil className="size-4" />แก้ไข
           </Button>
           <Button asChild size="sm" variant="outline">
             <Link to="/print/invoice/$jobId" params={{ jobId: job.id }} search={{ doc: "quote", q: row.id }}><Printer className="size-4" />พิมพ์</Link>
@@ -102,8 +104,8 @@ function JobDocGroupInner({ job }: { job: Job }) {
             ) : null}
             {ready ? (
               <>
-            <Button asChild size="sm" variant="outline">
-              <Link to="/print/invoice/$jobId" params={{ jobId: job.id }} search={{ bill: r.value }}><Pencil className="size-4" />แก้ไข</Link>
+            <Button type="button" size="sm" variant="outline" onClick={() => setEdit({ kind: "invoice", billTo: r.value })}>
+              <Pencil className="size-4" />แก้ไข
             </Button>
             <Button asChild size="sm" variant="outline" data-testid={i === 0 ? "open-invoice-print" : undefined}>
               <Link to="/print/invoice/$jobId" params={{ jobId: job.id }} search={{ bill: r.value }}><Printer className="size-4" />พิมพ์</Link>
@@ -142,6 +144,7 @@ function JobDocGroupInner({ job }: { job: Job }) {
             </Button>
           </div>
         ) : null}
+      {edit ? <JobDocEditor key={`${edit.kind}:${"quoteId" in edit ? edit.quoteId ?? "" : "billTo" in edit ? edit.billTo : ""}`} job={job} target={edit} onClose={() => setEdit(null)} /> : null}
     </Card>
   );
 }

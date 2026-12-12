@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { seesJobCost } from "../access.ts";
 import {
   assertCan,
   canWriteGarage,
@@ -403,4 +404,12 @@ test("booksAccess: สมุดบัญชีเห็นได้เฉพา�
   }
   assert.equal(booksAccess(null, GA), true);
   assert.equal(booksAccess(dirOf("owner"), null), true);
+});
+
+test("seesJobCost: ต้นทุนบนใบงานใช้สิทธิ์สมุดบัญชีในโหมดหลายอู่ และโหมดเดิมเห็นได้", () => {
+  assert.equal(seesJobCost({ tenant: true, booksRead: true }), true);
+  assert.equal(seesJobCost({ tenant: true, booksRead: false }), false);
+  assert.equal(seesJobCost({ tenant: true }), false);
+  assert.equal(seesJobCost({ tenant: false, booksRead: false }), true);
+  assert.equal(seesJobCost({ tenant: false }), true);
 });

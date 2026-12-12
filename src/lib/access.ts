@@ -19,6 +19,11 @@ export type GarageAccess = {
   booksRead?: boolean;
 };
 
+/** ต้นทุนและกำไรบนหน้าใบงาน: โหมดหลายอู่ใช้สิทธิ์สมุดบัญชี ; โหมดเดิมเห็นได้ */
+export function seesJobCost(access: Pick<GarageAccess, "tenant" | "booksRead">): boolean {
+  return access.tenant ? access.booksRead === true : true;
+}
+
 export const LEGACY_ACCESS: GarageAccess = { tenant: false, garageId: null, stockRead: true, stockWrite: true, booksRead: true };
 
 const ACCESS_KEY = "ouprom-access-v1";
