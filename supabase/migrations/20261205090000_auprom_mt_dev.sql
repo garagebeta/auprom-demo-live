@@ -974,7 +974,7 @@ create table if not exists auprom_mt_dev.acct_signatures (
   target_id         text not null check (btrim(target_id) <> ''),
   signer_role       text not null check (signer_role in ('customer','staff')),
   signer_name       text not null check (btrim(signer_name) <> ''),
-  image_data        text not null check (image_data like 'data:image/png;base64,%' and length(image_data) <= 400000),
+  image_data        text not null check (image_data = '' or (image_data like 'data:image/png;base64,%' and length(image_data) <= 400000)),
   content_hash      text not null check (content_hash ~ '^[0-9a-f]{64}$'),
   signed_at         timestamptz not null default now(),
   recorded_by       uuid references auprom_mt_dev.app_users (user_id),
@@ -1028,7 +1028,7 @@ create table if not exists auprom_mt_dev.acct_voucher_signatures (
   voucher_id        uuid not null,
   signer_role       text not null check (signer_role in ('payer','payee','approver')),
   signer_name       text not null check (btrim(signer_name) <> ''),
-  image_data        text not null check (image_data like 'data:image/png;base64,%' and length(image_data) <= 400000),
+  image_data        text not null check (image_data = '' or (image_data like 'data:image/png;base64,%' and length(image_data) <= 400000)),
   content_hash      text not null check (content_hash ~ '^[0-9a-f]{64}$'),
   signed_at         timestamptz not null default now(),
   recorded_by       uuid references auprom_mt_dev.app_users (user_id),
@@ -1037,6 +1037,13 @@ create table if not exists auprom_mt_dev.acct_voucher_signatures (
   foreign key (garage_id, voucher_id) references auprom_mt_dev.acct_vouchers (garage_id, voucher_id) on delete cascade
 );
 create index if not exists auprom_mt_dev_acct_voucher_sig_idx on auprom_mt_dev.acct_voucher_signatures (garage_id, voucher_id);
+-- ลายเซ็นไม่บังคับ (เจ้าของ 12 ธ.ค. 11:52): พิมพ์ชื่ออย่างเดียวได้ ไม่ต้องวาด → image_data = '' ได้ (ฐานที่ติดตั้งแล้ว: ผ่อน check เดิมให้กว้างขึ้น ไม่ลบข้อมูล)
+alter table auprom_mt_dev.acct_signatures drop constraint if exists acct_signatures_image_data_check;
+alter table auprom_mt_dev.acct_signatures add constraint acct_signatures_image_data_check
+  check (image_data = '' or (image_data like 'data:image/png;base64,%' and length(image_data) <= 400000));
+alter table auprom_mt_dev.acct_voucher_signatures drop constraint if exists acct_voucher_signatures_image_data_check;
+alter table auprom_mt_dev.acct_voucher_signatures add constraint acct_voucher_signatures_image_data_check
+  check (image_data = '' or (image_data like 'data:image/png;base64,%' and length(image_data) <= 400000));
 
 -- กันแก้/ลบ: อนุญาตเฉพาะคอลัมน์ใน TG_ARGV[0] (คั่นด้วย ,) และเฉพาะแถวที่ยังไม่ปิด (TG_ARGV[1] ยังว่าง) ; ลบได้เมื่ออู่ถูกลบ (cascade) เท่านั้น
 create or replace function auprom_mt_dev.acct_immutable() returns trigger
@@ -2774,7 +2781,9 @@ begin
     'replacedByDocNo', (select x.doc_no from auprom_mt_dev.acct_documents x where x.garage_id = d.garage_id and x.replaces_doc_id = d.doc_id limit 1),
     'receivable', auprom_mt_dev._acct_is_receivable(d),
     'depositTaxInvoice', exists (select 1 from auprom_mt_dev.acct_deposit_tax l where l.garage_id = d.garage_id and l.doc_id = d.doc_id),
-    'depositOffsets', auprom_mt_dev._acct_deposit_offsets(d.garage_id, d),
+    -- ใบที่ถูกยกเลิกแล้วออกใบใหม่แทน: มัดจำที่ตัดไว้แสดงที่ใบใหม่ใบเดียว → ใบที่ยกเลิกไม่แสดงบรรทัดหักมัดจำ
+    'depositOffsets', case when d.status = 'cancelled' and exists (select 1 from auprom_mt_dev.acct_documents r where r.garage_id = d.garage_id and r.replaces_doc_id = d.doc_id)
+                           then '[]'::jsonb else auprom_mt_dev._acct_deposit_offsets(d.garage_id, d) end,
     'balance', case when b is null then null else b || jsonb_build_object('outstanding', outstanding) end,
     'payStatus', st);
 end $$;
@@ -3433,7 +3442,7 @@ begin
   if k not in ('document','job_intake','job_handover') then raise exception 'ประเภทเอกสารที่เซ็นไม่ถูกต้อง'; end if;
   if coalesce(p->>'signerRole', '') not in ('customer','staff') then raise exception 'เลือกผู้เซ็น (ลูกค้า/พนักงาน)'; end if;
   if btrim(coalesce(p->>'signerName', '')) = '' then raise exception 'ใส่ชื่อผู้เซ็น'; end if;
-  if coalesce(p->>'imageData', '') not like 'data:image/png;base64,%' or length(p->>'imageData') > 400000 then raise exception 'รูปลายเซ็นไม่ถูกต้องหรือใหญ่เกิน'; end if;
+  if coalesce(p->>'imageData', '') <> '' and (coalesce(p->>'imageData', '') not like 'data:image/png;base64,%' or length(p->>'imageData') > 400000) then raise exception 'รูปลายเซ็นไม่ถูกต้องหรือใหญ่เกิน'; end if;
   h := auprom_mt_dev._acct_target_hash(g, k, tid);
   if h is null then raise exception 'ไม่พบเอกสารที่จะเซ็น (หรือถูกยกเลิกแล้ว)'; end if;
   insert into auprom_mt_dev.acct_signatures (garage_id, target_kind, target_id, signer_role, signer_name, image_data, content_hash, recorded_by, recorded_by_email)
@@ -3577,7 +3586,7 @@ declare g uuid := auprom_mt_dev._acct_guard('issue'); v auprom_mt_dev.acct_vouch
 begin
   if coalesce(p->>'signerRole', '') not in ('payer','payee','approver') then raise exception 'เลือกผู้เซ็น (ผู้จ่ายเงิน/ผู้รับเงิน/ผู้อนุมัติ)'; end if;
   if btrim(coalesce(p->>'signerName', '')) = '' then raise exception 'ใส่ชื่อผู้เซ็น'; end if;
-  if coalesce(p->>'imageData', '') not like 'data:image/png;base64,%' or length(p->>'imageData') > 400000 then raise exception 'รูปลายเซ็นไม่ถูกต้องหรือใหญ่เกิน'; end if;
+  if coalesce(p->>'imageData', '') <> '' and (coalesce(p->>'imageData', '') not like 'data:image/png;base64,%' or length(p->>'imageData') > 400000) then raise exception 'รูปลายเซ็นไม่ถูกต้องหรือใหญ่เกิน'; end if;
   select * into v from auprom_mt_dev.acct_vouchers where garage_id = g and voucher_id = nullif(p->>'voucherId', '')::uuid and voided_at is null;
   if not found then raise exception 'ไม่พบใบสำคัญจ่ายที่จะเซ็น (หรือถูกยกเลิกแล้ว)'; end if;
   insert into auprom_mt_dev.acct_voucher_signatures (garage_id, voucher_id, signer_role, signer_name, image_data, content_hash, recorded_by, recorded_by_email)

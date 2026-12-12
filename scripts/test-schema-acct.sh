@@ -355,6 +355,7 @@ expect_str "สำเนา = เนื้อหาเดิม: เปิดอ
 
 # ใบที่ยกเลิกแล้วออกใบใหม่: ไม่แสดงรายการรับเงิน/มัดจำที่ย้ายไปใบใหม่ และไม่นับซ้ำที่ใด
 expect_str "ใบที่ยกเลิก (ถูกแทน) ไม่มีรายการรับเงินในบล็อกการชำระเงิน" "$(asv $VIEW $GA "select jsonb_array_length(d->'payments') from (select $S.app_acct_document('$TXA_ID') d) x")" "0"
+expect_str "ใบที่ยกเลิก (ถูกแทน) ไม่แสดงบรรทัดหักมัดจำที่ย้ายไปใบใหม่" "$(asv $VIEW $GA "select jsonb_array_length(d->'depositOffsets') from (select $S.app_acct_document('$TXA_ID') d) x")" "0"
 expect_str "ใบใหม่แสดงมัดจำที่ตัดมา 1 รายการ" "$(asv $VIEW $GA "select jsonb_array_length(d->'payments') from (select $S.app_acct_document('$RS_ID') d) x")" "1"
 expect_str "ใบเก่า (ยกเลิก) ที่เป็นต้นเรื่องของตัวเอง: ไม่มีรายการรับเงิน (ย้ายไปใบใหม่)" "$(asv $VIEW $GA "select jsonb_array_length(d->'payments') from (select $S.app_acct_document('$TXD_ID') d) x")" "0"
 expect_str "ใบใหม่ของใบเก่า: รายการรับเงิน 1 รายการ" "$(asv $VIEW $GA "select jsonb_array_length(d->'payments') from (select $S.app_acct_document('$RD_ID') d) x")" "1"
@@ -420,6 +421,23 @@ expect_str "ตั้งคำนำหน้าเลขใบสำคัญ�
 expect_str "คำนำหน้า/งวดใหม่ใช้กับใบถัดไป (PAY2026-0001)" "$(asv $ADV $GA "select $S.app_acct_issue_voucher('{\"payee\":{\"name\":\"x\"},\"lines\":[{\"name\":\"a\",\"amount\":10}],\"method\":\"cash\"}') ->> 'docNo'")" "PAY2026-0001"
 asv $OA $GA "select $S.app_acct_set_settings('$SET_VAT'::jsonb || '{\"docFormats\":{\"payment_voucher\":{\"prefix\":\"PV\",\"period\":\"month\"}}}')" >/dev/null
 
+echo "== 18) ลายเซ็นไม่บังคับ (เจ้าของ 12 ธ.ค. 11:52): ออก/พิมพ์ได้โดยไม่เซ็น ; พิมพ์ชื่ออย่างเดียวได้"
+expect_ok "ออกใบเสนอราคาโดยไม่เซ็นได้" "$(as_sql $ADV $GA "select $S.app_acct_issue('{\"docType\":\"quotation\",\"partyId\":\"$PARTY\",\"lines\":$LINES}')")"
+NS_ID="$(asv $ADV $GA "select $S.app_acct_issue('{\"docType\":\"tax_invoice\",\"partyId\":\"$PARTY\",\"combinedReceipt\":true,\"lines\":$LINES}') ->> 'docId'")"
+expect_str "ใบกำกับภาษี/ใบเสร็จที่ยังไม่เซ็น: อ่านได้ ลายเซ็น 0 รายการ" "$(asv $VIEW $GA "select jsonb_array_length($S.app_acct_document('$NS_ID') -> 'signatures')")" "0"
+expect_str "ใบเสร็จรับเงินที่ยังไม่เซ็น: ออกได้" "$(asv $ADV $GA "select $S.app_acct_issue('{\"docType\":\"receipt\",\"refDocId\":\"$NS_ID\",\"lines\":$LINES}') ->> 'status'")" "issued"
+NSV="$(asv $ADV $GA "select $S.app_acct_issue_voucher('{\"payee\":{\"name\":\"ผู้รับทดสอบ\"},\"lines\":[{\"name\":\"ค่าจ้าง\",\"amount\":1000}],\"method\":\"cash\"}') ->> 'voucherId'")"
+expect_str "ใบสำคัญจ่ายที่ยังไม่เซ็น: อ่านได้ ลายเซ็น 0 รายการ" "$(asv $VIEW $GA "select jsonb_array_length($S.app_acct_voucher('$NSV') -> 'signatures')")" "0"
+expect_ok "พิมพ์ชื่ออย่างเดียว (ไม่ต้องวาด) บนเอกสารได้" "$(as_sql $ADV $GA "select $S.app_acct_sign('{\"targetKind\":\"document\",\"targetId\":\"$NS_ID\",\"signerRole\":\"customer\",\"signerName\":\"ลูกค้า พิมพ์ชื่อ\",\"imageData\":\"\"}')")"
+expect_str "บันทึกเป็นชื่อ ไม่มีรูป และยังตรงกับเนื้อหา" "$(asv $VIEW $GA "select (e->>'signerName') || ',' || (e->>'imageData') || ',' || (e->>'valid') from jsonb_array_elements($S.app_acct_signatures('document', '$NS_ID')) e")" "ลูกค้า พิมพ์ชื่อ,,true"
+expect_ok "พิมพ์ชื่ออย่างเดียวบนใบรับรถ/ส่งมอบรถได้" "$(as_sql $ADV $GA "select $S.app_acct_sign('{\"targetKind\":\"job_intake\",\"targetId\":\"job-1\",\"signerRole\":\"staff\",\"signerName\":\"พนักงาน\",\"imageData\":\"\"}')")"
+expect_ok "พิมพ์ชื่ออย่างเดียวบนใบสำคัญจ่ายได้" "$(as_sql $ADV $GA "select $S.app_acct_sign_voucher('{\"voucherId\":\"$NSV\",\"signerRole\":\"approver\",\"signerName\":\"ผู้อนุมัติ\",\"imageData\":\"\"}')")"
+expect_str "ใบสำคัญจ่าย: ชื่ออย่างเดียว ไม่มีรูป" "$(asv $VIEW $GA "select (e->>'signerName') || ',' || (e->>'imageData') from jsonb_array_elements($S.app_acct_voucher('$NSV') -> 'signatures') e")" "ผู้อนุมัติ,"
+expect_fail "ไม่ใส่ชื่อยังไม่ได้ (ทั้งเอกสาร)" "$(as_sql $ADV $GA "select $S.app_acct_sign('{\"targetKind\":\"document\",\"targetId\":\"$NS_ID\",\"signerRole\":\"staff\",\"signerName\":\" \",\"imageData\":\"\"}')")" "ใส่ชื่อผู้เซ็น"
+expect_fail "ไม่ใส่ชื่อยังไม่ได้ (ใบสำคัญจ่าย)" "$(as_sql $ADV $GA "select $S.app_acct_sign_voucher('{\"voucherId\":\"$NSV\",\"signerRole\":\"payer\",\"signerName\":\"\",\"imageData\":\"\"}')")" "ใส่ชื่อผู้เซ็น"
+expect_fail "รูปที่ไม่ใช่ PNG ยังถูกปฏิเสธ" "$(as_sql $ADV $GA "select $S.app_acct_sign('{\"targetKind\":\"document\",\"targetId\":\"$NS_ID\",\"signerRole\":\"staff\",\"signerName\":\"x\",\"imageData\":\"data:image/jpeg;base64,AAAA\"}')")" "รูปลายเซ็น"
+expect_ok "วาดลายเซ็นแบบเดิมยังได้" "$(as_sql $ADV $GA "select $S.app_acct_sign('{\"targetKind\":\"document\",\"targetId\":\"$NS_ID\",\"signerRole\":\"staff\",\"signerName\":\"พนักงาน\",\"imageData\":\"$IMG\"}')")"
+expect_eq "check ของ image_data ผ่อนแล้ว (รับ '' ได้) ทั้งสองตาราง" "select count(*) from pg_constraint k join pg_class c on c.oid=k.conrelid join pg_namespace n on n.oid=c.relnamespace where n.nspname='$S' and c.relname in ('acct_signatures','acct_voucher_signatures') and k.conname like '%image_data_check' and pg_get_constraintdef(k.oid) like '%image_data = %'" "2"
 echo "== 14) ลบอู่ (คอนโซล) ลบข้อมูลบัญชีตาม (cascade)"
 q -c "$(as_sql $OA $GC "select $S.app_acct_set_settings('$SET_VAT'); select $S.app_acct_issue('{\"docType\":\"tax_invoice_abb\",\"lines\":$L1}');")" >/dev/null
 GCDOC="$(val "select doc_id from $S.acct_documents where garage_id='$GC' limit 1")"

@@ -134,8 +134,8 @@ function VoucherPrintPage() {
               const s = [...v.signatures].reverse().find((x) => x.signerRole === r && x.valid);
               return (
                 <div key={r} className="pd-sign" data-testid={`voucher-sign-${r}`}>
-                  {s ? <img src={s.imageData} alt="" style={{ height: "14mm", margin: "0 auto", display: "block" }} data-testid="printed-sign" /> : <div className="pd-sign-line" />}
-                  <p className="pd-sign-name">{s ? `( ${s.signerName} )` : "(.................................................)"}</p>
+                  {s?.imageData ? <img src={s.imageData} alt="" style={{ height: "14mm", margin: "0 auto", display: "block" }} data-testid="printed-sign" /> : <div className="pd-sign-line" />}
+                  <p className="pd-sign-name">{s ? `( ${s.signerName} )` : "(..............)"}</p>
                   <p className="pd-sign-role">{VOUCHER_ROLE_LABEL[r]}</p>
                   <p className="pd-sign-date">{s ? `เซ็นเมื่อ ${new Date(s.signedAt).toLocaleString("th-TH", { timeZone: "Asia/Bangkok" })}` : "วันที่ ......../......../............"}</p>
                 </div>

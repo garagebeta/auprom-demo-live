@@ -132,7 +132,7 @@ export function SignBox({ role, name, dated = true, edit = false, onEdit }: { ro
       {edit ? (
         <input className="pd-sign-input" value={shown} placeholder="พิมพ์ชื่อ" aria-label={role} onChange={(event) => onEdit?.(event.target.value)} />
       ) : (
-        <p className="pd-sign-name">{shown ? `( ${shown} )` : "\u00a0"}</p>
+        <p className="pd-sign-name">{shown ? `( ${shown} )` : "(..............)"}</p>
       )}
       <p className="pd-sign-role">{role}</p>
       {dated ? <p className="pd-sign-date">วันที่ ......../......../............</p> : null}

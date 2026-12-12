@@ -124,7 +124,7 @@ export const acctSignFn = createServerFn({ method: "POST" })
         targetId: z.string().min(1).max(200),
         signerRole: z.enum(["customer", "staff"]),
         signerName: z.string().trim().min(1).max(200),
-        imageData: z.string().startsWith("data:image/png;base64,").max(400_000),
+        imageData: z.string().max(400_000).refine((v) => v === "" || v.startsWith("data:image/png;base64,"), "รูปลายเซ็นไม่ถูกต้อง"),
       })
       .parse(d),
   )
@@ -164,7 +164,7 @@ export const acctSignVoucherFn = createServerFn({ method: "POST" })
         voucherId: uuid,
         signerRole: z.enum(["payer", "payee", "approver"]),
         signerName: z.string().trim().min(1).max(200),
-        imageData: z.string().startsWith("data:image/png;base64,").max(400_000),
+        imageData: z.string().max(400_000).refine((v) => v === "" || v.startsWith("data:image/png;base64,"), "รูปลายเซ็นไม่ถูกต้อง"),
       })
       .parse(d),
   )

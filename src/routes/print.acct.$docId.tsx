@@ -264,8 +264,8 @@ function SignSlot({ role, sigs }: { role: string; sigs: AcctDocDetail["signature
   const s = [...sigs].reverse().find((x) => x.valid);
   return (
     <div className="pd-sign">
-      {s ? <img src={s.imageData} alt="" style={{ height: "14mm", margin: "0 auto", display: "block" }} data-testid="printed-sign" /> : <div className="pd-sign-line" />}
-      <p className="pd-sign-name">{s ? `( ${s.signerName} )` : "(.................................................)"}</p>
+      {s?.imageData ? <img src={s.imageData} alt="" style={{ height: "14mm", margin: "0 auto", display: "block" }} data-testid="printed-sign" /> : <div className="pd-sign-line" />}
+      <p className="pd-sign-name">{s ? `( ${s.signerName} )` : "(..............)"}</p>
       <p className="pd-sign-role">{role}</p>
       <p className="pd-sign-date">{s ? `เซ็นเมื่อ ${new Date(s.signedAt).toLocaleString("th-TH", { timeZone: "Asia/Bangkok" })}` : "วันที่ ......../......../............"}</p>
     </div>

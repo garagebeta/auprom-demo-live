@@ -184,12 +184,13 @@ export function VoucherSignDialog({ voucherId, role, open, onOpenChange, onSigne
   }, [open, role]);
 
   async function save() {
-    if (!png) return toast.error("ยังไม่ได้เซ็น");
+    // ลายเซ็นไม่บังคับ ; พิมพ์ชื่ออย่างเดียวได้โดยไม่ต้องวาด ; ถ้าวาด ยังต้องใส่ชื่อเหมือนเดิม
+    if (!png && !name.trim()) return toast.error("วาดลายเซ็นหรือพิมพ์ชื่อผู้เซ็น");
     if (!name.trim()) return toast.error("ใส่ชื่อผู้เซ็น");
-    if (png.length > 400_000) return toast.error("รูปลายเซ็นใหญ่เกิน — กดล้างแล้วเซ็นใหม่");
+    if (png && png.length > 400_000) return toast.error("รูปลายเซ็นใหญ่เกิน — กดล้างแล้วเซ็นใหม่");
     setBusy(true);
     try {
-      await acctSignVoucherFn({ data: { voucherId, signerRole: role, signerName: name.trim(), imageData: png } });
+      await acctSignVoucherFn({ data: { voucherId, signerRole: role, signerName: name.trim(), imageData: png ?? "" } });
       toast.success("บันทึกลายเซ็นแล้ว");
       onOpenChange(false);
       onSigned?.();
@@ -212,7 +213,7 @@ export function VoucherSignDialog({ voucherId, role, open, onOpenChange, onSigne
           <p className="text-xs text-muted">{SIGN_NOTE}</p>
           <div className="flex justify-end gap-2">
             <Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>ยกเลิก</Button>
-            <Button type="button" disabled={busy || !png} onClick={() => void save()} data-testid="vsign-save"><PenLine className="size-4" /> บันทึกลายเซ็น</Button>
+            <Button type="button" disabled={busy || (!png && !name.trim())} onClick={() => void save()} data-testid="vsign-save"><PenLine className="size-4" /> บันทึกลายเซ็น</Button>
           </div>
         </div>
       </DialogContent>

@@ -114,12 +114,13 @@ export function SignDialog({ target, open, onOpenChange, defaultRole = "customer
   }, [open, defaultRole, defaultName]);
 
   async function save() {
-    if (!png) return toast.error("ยังไม่ได้เซ็น");
+    // ลายเซ็นไม่บังคับ ; วาดหรือพิมพ์ชื่ออย่างเดียวก็ได้ (ต้องมีอย่างน้อยหนึ่งอย่าง) ; ถ้าวาด ยังต้องใส่ชื่อเหมือนเดิม
+    if (!png && !name.trim()) return toast.error("วาดลายเซ็นหรือพิมพ์ชื่อผู้เซ็น");
     if (!name.trim()) return toast.error("ใส่ชื่อผู้เซ็น");
-    if (png.length > 400_000) return toast.error("รูปลายเซ็นใหญ่เกิน — กดล้างแล้วเซ็นใหม่");
+    if (png && png.length > 400_000) return toast.error("รูปลายเซ็นใหญ่เกิน — กดล้างแล้วเซ็นใหม่");
     setBusy(true);
     try {
-      await acctSignFn({ data: { targetKind: target.kind, targetId: target.id, signerRole: role, signerName: name.trim(), imageData: png } });
+      await acctSignFn({ data: { targetKind: target.kind, targetId: target.id, signerRole: role, signerName: name.trim(), imageData: png ?? "" } });
       toast.success("บันทึกลายเซ็นแล้ว");
       onOpenChange(false);
       onSigned?.();
@@ -150,7 +151,7 @@ export function SignDialog({ target, open, onOpenChange, defaultRole = "customer
           <p className="text-xs text-muted">{SIGN_NOTE}</p>
           <div className="flex justify-end gap-2">
             <Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>ยกเลิก</Button>
-            <Button type="button" disabled={busy || !png} onClick={() => void save()} data-testid="sign-save">
+            <Button type="button" disabled={busy || (!png && !name.trim())} onClick={() => void save()} data-testid="sign-save">
               <PenLine className="size-4" /> บันทึกลายเซ็น
             </Button>
           </div>
@@ -167,7 +168,7 @@ export function SignatureList({ signatures, compact = false }: { signatures: Sig
     <div className="flex flex-wrap gap-3">
       {signatures.map((s) => (
         <div key={s.signatureId} className="grid w-44 gap-1 rounded-lg border border-border p-2 text-xs" data-testid="sign-item" data-valid={s.valid ? "1" : "0"}>
-          <img src={s.imageData} alt={`ลายเซ็น ${s.signerName}`} className="h-16 w-full object-contain" />
+          {s.imageData ? <img src={s.imageData} alt={`ลายเซ็น ${s.signerName}`} className="h-16 w-full object-contain" /> : <p className="grid h-16 place-items-center text-muted">พิมพ์ชื่อ (ไม่ได้วาด)</p>}
           <b>{s.signerName}</b>
           <span className="text-muted">{s.signerRole === "customer" ? "ลูกค้า" : "พนักงาน"} · {new Date(s.signedAt).toLocaleString("th-TH", { timeZone: "Asia/Bangkok" })}</span>
           {s.valid ? (
