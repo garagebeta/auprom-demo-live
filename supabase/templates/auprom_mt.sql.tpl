@@ -881,6 +881,9 @@ create table if not exists __SCHEMA__.acct_documents (
 create index if not exists __PFX___acct_documents_date_idx on __SCHEMA__.acct_documents (garage_id, issue_date);
 create index if not exists __PFX___acct_documents_root_idx on __SCHEMA__.acct_documents (garage_id, root_doc_id);
 create index if not exists __PFX___acct_documents_job_idx on __SCHEMA__.acct_documents (garage_id, job_ref) where job_ref <> '';
+-- ยกเลิกแล้วออกใบใหม่ (ใบกำกับภาษีเต็มรูป): ใบใหม่ชี้ใบที่ถูกยกเลิก (เพิ่มคอลัมน์เท่านั้น ไม่แก้ข้อมูลเดิม)
+alter table __SCHEMA__.acct_documents add column if not exists replaces_doc_id uuid;
+alter table __SCHEMA__.acct_documents add column if not exists replaces_doc_no text not null default '';
 
 -- รับชำระ: settle_amount = ยอดที่ตัดหนี้ = เงินที่ได้รับ (amount) + ภาษีหัก ณ ที่จ่าย (wht_amount)
 create table if not exists __SCHEMA__.acct_payments (
@@ -980,6 +983,61 @@ create table if not exists __SCHEMA__.acct_signatures (
 );
 create index if not exists __PFX___acct_signatures_target_idx on __SCHEMA__.acct_signatures (garage_id, target_kind, target_id);
 
+-- ใบสำคัญจ่าย (เงินที่อู่จ่ายออก: ค่าใช้จ่าย ซื้อของ จ่ายคนที่ไม่ออกใบเสร็จ) — ออกแล้วแก้ไม่ได้ ยกเลิกได้ (เก็บเลขที่ไว้)
+-- payer = ข้อมูลอู่ ณ วันออก ; wht_base = ยอดก่อน VAT ; net_paid = ยอดรวม − ภาษีหัก ณ ที่จ่าย ; purchase_id = ผูกรายการภาษีซื้อ (ถ้ามี)
+create table if not exists __SCHEMA__.acct_vouchers (
+  garage_id        uuid not null references __SCHEMA__.garages (garage_id) on delete cascade,
+  voucher_id       uuid not null default gen_random_uuid(),
+  doc_no           text not null check (btrim(doc_no) <> ''),
+  period_key       text not null default '',
+  seq              integer not null check (seq > 0),
+  issue_date       date not null,
+  payer            jsonb not null default '{}'::jsonb,
+  payee            jsonb not null default '{}'::jsonb,
+  lines            jsonb not null default '[]'::jsonb,
+  total            numeric(14,2) not null check (total > 0),
+  vat_amount       numeric(14,2) not null default 0 check (vat_amount >= 0),
+  method           text not null check (method in ('cash','transfer','cheque')),
+  reference        text not null default '',
+  wht_rate         numeric(5,2) not null default 0 check (wht_rate between 0 and 15),
+  wht_base         numeric(14,2) not null default 0 check (wht_base >= 0),
+  wht_amount       numeric(14,2) not null default 0 check (wht_amount >= 0),
+  net_paid         numeric(14,2) not null check (net_paid >= 0),
+  note             text not null default '',
+  purchase_id      uuid,
+  content_hash     text not null check (content_hash ~ '^[0-9a-f]{64}$'),
+  created_by       uuid references __SCHEMA__.app_users (user_id),
+  created_by_email text not null default '',
+  created_at       timestamptz not null default now(),
+  voided_at        timestamptz,
+  voided_by_email  text not null default '',
+  void_reason      text not null default '',
+  primary key (garage_id, voucher_id),
+  unique (garage_id, doc_no),
+  unique (garage_id, period_key, seq),
+  foreign key (garage_id, purchase_id) references __SCHEMA__.acct_purchases (garage_id, purchase_id),
+  constraint acct_vouchers_net check (net_paid = total - wht_amount)
+);
+create index if not exists __PFX___acct_vouchers_date_idx on __SCHEMA__.acct_vouchers (garage_id, issue_date);
+create index if not exists __PFX___acct_vouchers_purchase_idx on __SCHEMA__.acct_vouchers (garage_id, purchase_id) where purchase_id is not null;
+
+-- ลายเซ็นบนจอของใบสำคัญจ่าย: ผู้จ่ายเงิน / ผู้รับเงิน / ผู้อนุมัติ (ตารางแยกจาก acct_signatures เพื่อไม่แก้ constraint เดิม)
+create table if not exists __SCHEMA__.acct_voucher_signatures (
+  garage_id         uuid not null references __SCHEMA__.garages (garage_id) on delete cascade,
+  signature_id      uuid not null default gen_random_uuid(),
+  voucher_id        uuid not null,
+  signer_role       text not null check (signer_role in ('payer','payee','approver')),
+  signer_name       text not null check (btrim(signer_name) <> ''),
+  image_data        text not null check (image_data like 'data:image/png;base64,%' and length(image_data) <= 400000),
+  content_hash      text not null check (content_hash ~ '^[0-9a-f]{64}$'),
+  signed_at         timestamptz not null default now(),
+  recorded_by       uuid references __SCHEMA__.app_users (user_id),
+  recorded_by_email text not null default '',
+  primary key (garage_id, signature_id),
+  foreign key (garage_id, voucher_id) references __SCHEMA__.acct_vouchers (garage_id, voucher_id) on delete cascade
+);
+create index if not exists __PFX___acct_voucher_sig_idx on __SCHEMA__.acct_voucher_signatures (garage_id, voucher_id);
+
 -- กันแก้/ลบ: อนุญาตเฉพาะคอลัมน์ใน TG_ARGV[0] (คั่นด้วย ,) และเฉพาะแถวที่ยังไม่ปิด (TG_ARGV[1] ยังว่าง) ; ลบได้เมื่ออู่ถูกลบ (cascade) เท่านั้น
 create or replace function __SCHEMA__.acct_immutable() returns trigger
 language plpgsql set search_path = pg_catalog as $$
@@ -1008,6 +1066,12 @@ create trigger acct_immutable before update or delete on __SCHEMA__.acct_payment
 drop trigger if exists acct_immutable on __SCHEMA__.acct_purchases;
 create trigger acct_immutable before update or delete on __SCHEMA__.acct_purchases for each row
   execute function __SCHEMA__.acct_immutable('voided_at,voided_by_email,void_reason', 'voided_at');
+drop trigger if exists acct_immutable on __SCHEMA__.acct_vouchers;
+create trigger acct_immutable before update or delete on __SCHEMA__.acct_vouchers for each row
+  execute function __SCHEMA__.acct_immutable('voided_at,voided_by_email,void_reason', 'voided_at');
+drop trigger if exists acct_immutable on __SCHEMA__.acct_voucher_signatures;
+create trigger acct_immutable before update or delete on __SCHEMA__.acct_voucher_signatures for each row
+  execute function __SCHEMA__.acct_immutable();
 drop trigger if exists acct_immutable on __SCHEMA__.acct_signatures;
 create trigger acct_immutable before update or delete on __SCHEMA__.acct_signatures for each row
   execute function __SCHEMA__.acct_immutable('', '');
@@ -1338,6 +1402,8 @@ begin
     ['acct_payments',     format('__SCHEMA__.has_access(garage_id, null, %s)', r_mread),      'false'],
     ['acct_purchases',    format('__SCHEMA__.has_access(garage_id, null, %s)', r_mread),      'false'],
     ['acct_signatures',   format('__SCHEMA__.has_access(garage_id, null, %s)', r_mread),      'false'],
+    ['acct_vouchers',     format('__SCHEMA__.has_access(garage_id, null, %s)', r_mread),      'false'],
+    ['acct_voucher_signatures', format('__SCHEMA__.has_access(garage_id, null, %s)', r_mread), 'false'],
     ['acct_deposit_tax',  format('__SCHEMA__.has_access(garage_id, null, %s)', r_mread),      'false'],
     ['platform_admins',   '__SCHEMA__.is_platform_admin()',                                   'false'],
     ['platform_audit',    '__SCHEMA__.is_platform_admin()',                                   'false'],
@@ -2586,7 +2652,7 @@ language sql immutable set search_path = pg_catalog as $$
            "quotation":{"prefix":"QT","period":"month"},"invoice":{"prefix":"IV","period":"month"},
            "tax_invoice_abb":{"prefix":"AB","period":"month"},"tax_invoice":{"prefix":"TX","period":"month"},
            "receipt":{"prefix":"RC","period":"month"},"credit_note":{"prefix":"CN","period":"month"},
-           "debit_note":{"prefix":"DN","period":"month"}}'::jsonb
+           "debit_note":{"prefix":"DN","period":"month"},"payment_voucher":{"prefix":"PV","period":"month"}}'::jsonb
 $$;
 
 create or replace function __SCHEMA__._acct_formats(p jsonb) returns jsonb
@@ -2594,7 +2660,7 @@ language plpgsql immutable set search_path = pg_catalog as $$
 declare d jsonb := __SCHEMA__._acct_default_formats(); t text; o jsonb := '{}'::jsonb; f jsonb; prefix text; period text; w int;
 begin
   p := coalesce(p, '{}'::jsonb);
-  foreach t in array array['quotation','invoice','tax_invoice_abb','tax_invoice','receipt','credit_note','debit_note'] loop
+  foreach t in array array['quotation','invoice','tax_invoice_abb','tax_invoice','receipt','credit_note','debit_note','payment_voucher'] loop
     f := coalesce(p -> t, '{}'::jsonb);
     prefix := upper(btrim(coalesce(f ->> 'prefix', d -> t ->> 'prefix')));
     if prefix !~ '^[A-Z0-9/-]{1,10}$' then raise exception 'คำนำหน้าเลขเอกสารต้องเป็น A-Z 0-9 / - ไม่เกิน 10 ตัว'; end if;
@@ -2703,6 +2769,9 @@ begin
     'warranty', d.warranty, 'reason', d.reason, 'note', d.note, 'contentHash', d.content_hash,
     'createdByEmail', d.created_by_email, 'createdAt', __SCHEMA__._iso(d.created_at),
     'cancelledAt', __SCHEMA__._iso(d.cancelled_at), 'cancelledByEmail', d.cancelled_by_email, 'cancelReason', d.cancel_reason,
+    'replacesDocId', d.replaces_doc_id, 'replacesDocNo', d.replaces_doc_no,
+    'replacedByDocId', (select x.doc_id from __SCHEMA__.acct_documents x where x.garage_id = d.garage_id and x.replaces_doc_id = d.doc_id limit 1),
+    'replacedByDocNo', (select x.doc_no from __SCHEMA__.acct_documents x where x.garage_id = d.garage_id and x.replaces_doc_id = d.doc_id limit 1),
     'receivable', __SCHEMA__._acct_is_receivable(d),
     'depositTaxInvoice', exists (select 1 from __SCHEMA__.acct_deposit_tax l where l.garage_id = d.garage_id and l.doc_id = d.doc_id),
     'depositOffsets', __SCHEMA__._acct_deposit_offsets(d.garage_id, d),
@@ -2832,8 +2901,19 @@ declare
   content jsonb; reason text := btrim(coalesce(p->>'reason', '')); prior numeric; new_id uuid := gen_random_uuid(); doc __SCHEMA__.acct_documents;
   warranty text;
   dep_id uuid := nullif(p->>'depositPaymentId', '')::uuid; dep __SCHEMA__.acct_payments; linked uuid;
+  replaces uuid := nullif(p->>'replacesDocId', '')::uuid; repl __SCHEMA__.acct_documents; dupno text;
 begin
   if t not in ('quotation','invoice','tax_invoice_abb','tax_invoice','receipt','credit_note','debit_note') then raise exception 'ประเภทเอกสารไม่ถูกต้อง'; end if;
+  -- ออกแทนใบเดิม: ทำได้เฉพาะผ่าน app_acct_void_reissue (ตั้งค่า reissue_of ในธุรกรรมเดียวกัน) และใบเดิมต้องเป็นใบกำกับภาษีที่ถูกยกเลิกแล้ว
+  if replaces is not null then
+    if coalesce(current_setting('__SCHEMA__.reissue_of', true), '') <> replaces::text then
+      raise exception 'ออกแทนใบเดิมต้องใช้ปุ่ม "ยกเลิกแล้วออกใบใหม่"';
+    end if;
+    select * into repl from __SCHEMA__.acct_documents where garage_id = g and doc_id = replaces;
+    if not found or repl.doc_type <> 'tax_invoice' or t <> 'tax_invoice' or repl.status <> 'cancelled' then
+      raise exception 'ออกแทนได้เฉพาะใบกำกับภาษีเต็มรูปที่ยกเลิกแล้ว';
+    end if;
+  end if;
   s := __SCHEMA__._acct_settings_json(g);
   vat_on := (s->>'vatRegistered')::boolean; rate := (s->>'vatRate')::numeric; incl := (s->>'pricesIncludeVat')::boolean;
   if is_tax and not vat_on then
@@ -2942,6 +3022,23 @@ begin
   warranty := btrim(coalesce(p->>'warranty', ''));
   if t = 'receipt' and job_ref <> '' and warranty = '' then warranty := s->>'warrantyText'; end if;
 
+  -- ใบกำกับภาษีเต็มรูปใบสุดท้าย: ต่อใบงาน (และต่อเอกสารตั้งหนี้เดียวกัน) มีที่ใช้งานอยู่ได้ใบเดียว (กันตัดมัดจำ/VAT ซ้ำ)
+  -- ใบกำกับภาษีค่ามัดจำไม่นับ ; ใบที่ยกเลิกแล้วไม่นับ (ยกเลิกแล้วออกใหม่ได้)
+  if t = 'tax_invoice' and dep_id is null then
+    perform pg_advisory_xact_lock(hashtextextended('acct_final_tax:' || g::text || ':' || coalesce(jb.job_id::text, nullif(job_ref, ''), root::text), 0));
+    select x.doc_no into dupno from __SCHEMA__.acct_documents x
+     where x.garage_id = g and x.doc_type = 'tax_invoice' and x.status = 'issued'
+       and not exists (select 1 from __SCHEMA__.acct_deposit_tax l where l.garage_id = g and l.doc_id = x.doc_id)
+       and (x.root_doc_id = root
+            or (job_ref <> '' and (x.job_ref = job_ref
+                or (jb.job_id is not null and exists (select 1 from __SCHEMA__.jobs j2 where j2.garage_id = g and j2.job_id = jb.job_id
+                                                        and (j2.legacy_id = x.job_ref or j2.job_id::text = x.job_ref))))))
+     order by x.created_at limit 1;
+    if dupno is not null then
+      raise exception 'ใบงานนี้มีใบกำกับภาษีเต็มรูปที่ใช้งานอยู่แล้ว (%) — ออกซ้ำไม่ได้ ถ้าต้องแก้ไขให้ใช้ "ยกเลิกแล้วออกใบใหม่" หรือออกใบลดหนี้/ใบเพิ่มหนี้', dupno;
+    end if;
+  end if;
+
   -- ยอด
   tot := __SCHEMA__._acct_totals(p->'lines', nullif(p->>'discount', '')::numeric, vat_on, rate, incl);
   if t <> 'quotation' and (tot->>'total')::numeric <= 0 then raise exception 'ยอดเอกสารต้องมากกว่า 0'; end if;
@@ -2966,16 +3063,17 @@ begin
     'jobNo', job_no, 'lines', tot->'lines', 'discount', tot->'discount', 'base', tot->'base', 'vat', tot->'vat', 'total', tot->'total',
     'vatRate', case when vat_on then rate else 0 end, 'pricesIncludeVat', incl, 'refDoc', refj, 'reason', reason, 'warranty', warranty,
     'note', btrim(coalesce(p->>'note', '')), 'combinedReceipt', coalesce((p->>'combinedReceipt')::boolean, false),
-    'depositTaxInvoice', dep_id is not null);
+    'depositTaxInvoice', dep_id is not null, 'replacesDocNo', coalesce(repl.doc_no, ''));
   insert into __SCHEMA__.acct_documents (garage_id, doc_id, doc_type, doc_no, period_key, seq, issue_date, due_date, job_ref, job_no, party_id, party_kind,
          buyer, seller, vehicle, lines, ref_doc_id, ref_doc, root_doc_id, vat_registered, prices_include_vat, vat_rate,
          sum_labor, sum_parts, sum_other, discount, base_amount, vat_amount, total, combined_receipt, warranty, reason, note, content_hash,
-         created_by, created_by_email)
+         created_by, created_by_email, replaces_doc_id, replaces_doc_no)
   values (g, new_id, t, dno, pkey, n, d, due, job_ref, job_no, party_id, pk, buyer, seller, vehicle, tot->'lines', ref_id, refj, root, vat_on, incl,
           case when vat_on then rate else 0 end, (tot->>'sumLabor')::numeric, (tot->>'sumParts')::numeric, (tot->>'sumOther')::numeric,
           (tot->>'discount')::numeric, (tot->>'base')::numeric, (tot->>'vat')::numeric, (tot->>'total')::numeric,
           t in ('tax_invoice','tax_invoice_abb') and coalesce((p->>'combinedReceipt')::boolean, false), warranty, reason,
-          btrim(coalesce(p->>'note', '')), __SCHEMA__._acct_sha(content), __SCHEMA__.current_user_id(), __SCHEMA__._acct_me_email())
+          btrim(coalesce(p->>'note', '')), __SCHEMA__._acct_sha(content), __SCHEMA__.current_user_id(), __SCHEMA__._acct_me_email(),
+          replaces, coalesce(repl.doc_no, ''))
   returning * into doc;
   if dep_id is not null then
     insert into __SCHEMA__.acct_deposit_tax (garage_id, payment_id, doc_id) values (g, dep_id, new_id)
@@ -3033,6 +3131,56 @@ begin
          cancel_reason = left(btrim(p_reason), 500)
    where garage_id = g and doc_id = p_doc returning * into doc;
   return __SCHEMA__._acct_doc_json(doc);
+end $$;
+
+-- ── ยกเลิกแล้วออกใบกำกับภาษีเต็มรูปใบใหม่ ──
+-- p = {docId, reason, doc?: {…เหมือน app_acct_issue (ไม่ใส่ = ใช้เนื้อหาเดิมทุกอย่าง)}}
+-- ธุรกรรมเดียว: ยกเลิกใบเดิม (เก็บไว้ ไม่ลบ มีเหตุผล) → ออกใบใหม่เลขใหม่ (ชี้ใบเดิม "ออกแทน") → ย้ายรายการรับเงิน/มัดจำที่ยังใช้อยู่ไปที่ใบใหม่
+-- มัดจำจึงถูกตัดที่ใบที่ใช้งานอยู่ใบเดียว ; ใบเดิมไม่เข้ารายงานภาษีขาย/ภ.พ.30 (status = cancelled)
+create or replace function __SCHEMA__.app_acct_void_reissue(p jsonb) returns jsonb
+language plpgsql security definer set search_path = pg_catalog, __SCHEMA__ as $$
+declare g uuid := __SCHEMA__._acct_guard('issue'); old __SCHEMA__.acct_documents; nd __SCHEMA__.acct_documents; payload jsonb; newdoc jsonb;
+        rsn text := btrim(coalesce(p->>'reason', '')); new_id uuid; b jsonb; outstanding numeric;
+begin
+  if rsn = '' then raise exception 'ใส่เหตุผลการยกเลิก'; end if;
+  select * into old from __SCHEMA__.acct_documents where garage_id = g and doc_id = nullif(p->>'docId', '')::uuid for update;
+  if not found then raise exception 'ไม่พบเอกสาร'; end if;
+  if old.doc_type <> 'tax_invoice' then raise exception 'ยกเลิกแล้วออกใบใหม่ใช้ได้เฉพาะใบกำกับภาษีเต็มรูป (ใบอื่นให้ยกเลิกแล้วออกใหม่เอง)'; end if;
+  if old.status <> 'issued' then raise exception 'เอกสารถูกยกเลิกแล้ว'; end if;
+  if exists (select 1 from __SCHEMA__.acct_deposit_tax l where l.garage_id = g and l.doc_id = old.doc_id) then
+    raise exception 'ใบกำกับภาษีค่ามัดจำ — ยกเลิกแล้วออกใหม่ไม่ได้ (ยกเลิกรายการรับเงินมัดจำแทน)';
+  end if;
+  if exists (select 1 from __SCHEMA__.acct_documents where garage_id = g and ref_doc_id = old.doc_id and status = 'issued') then
+    raise exception 'มีเอกสารอื่นอ้างอิงเอกสารนี้ (เช่น ใบเสร็จ/ใบลดหนี้/ใบเพิ่มหนี้) — ยกเลิกเอกสารนั้นก่อน';
+  end if;
+  -- เนื้อหาเริ่มต้น = ใบเดิม ; ค่าที่ส่งมาทับได้ ; อ้างอิงเอกสาร/ใบงานเดิมเสมอ
+  payload := jsonb_build_object('lines', old.lines, 'discount', old.discount, 'note', old.note, 'warranty', old.warranty,
+                                'combinedReceipt', old.combined_receipt, 'dueDate', old.due_date, 'vehicle', old.vehicle)
+             || coalesce(p->'doc', '{}'::jsonb);
+  if coalesce(payload->'buyer', 'null'::jsonb) = 'null'::jsonb and nullif(payload->>'partyId', '') is null and old.ref_doc_id is null then
+    payload := payload || jsonb_build_object('buyer', old.buyer || jsonb_build_object('kind', old.party_kind));
+    if old.party_id is not null then payload := payload || jsonb_build_object('partyId', old.party_id); end if;
+  end if;
+  payload := payload || jsonb_build_object('docType', 'tax_invoice', 'replacesDocId', old.doc_id, 'refDocId', old.ref_doc_id,
+                                           'jobRef', old.job_ref, 'depositPaymentId', null);
+  perform set_config('__SCHEMA__.reissue_of', old.doc_id::text, true);
+  update __SCHEMA__.acct_documents set status = 'cancelled', cancelled_at = now(), cancelled_by_email = __SCHEMA__._acct_me_email(),
+         cancel_reason = left('ยกเลิกแล้วออกใบใหม่: ' || rsn, 500)
+   where garage_id = g and doc_id = old.doc_id;
+  newdoc := __SCHEMA__.app_acct_issue(payload);
+  perform set_config('__SCHEMA__.reissue_of', '', true);
+  new_id := (newdoc->>'docId')::uuid;
+  -- รายการรับเงิน/มัดจำที่ยังไม่ถูกยกเลิก ย้ายมาที่ใบใหม่ (ตัดมัดจำที่ใบที่ใช้งานอยู่ใบเดียว)
+  update __SCHEMA__.acct_payments set doc_id = case when doc_id = old.doc_id then new_id else doc_id end,
+         root_doc_id = case when root_doc_id = old.doc_id then new_id else root_doc_id end
+   where garage_id = g and voided_at is null and (doc_id = old.doc_id or root_doc_id = old.doc_id);
+  select * into nd from __SCHEMA__.acct_documents where garage_id = g and doc_id = new_id;
+  if __SCHEMA__._acct_is_receivable(nd) then
+    b := __SCHEMA__._acct_balance(g, nd.doc_id);
+    outstanding := (b->>'total')::numeric + (b->>'debited')::numeric - (b->>'credited')::numeric - (b->>'settled')::numeric;
+    if outstanding < 0 then raise exception 'ยอดใบใหม่น้อยกว่ายอดที่รับชำระแล้ว — แก้ยอดไม่ได้ (ใช้ใบลดหนี้แทน)'; end if;
+  end if;
+  return __SCHEMA__._acct_doc_json(nd);
 end $$;
 
 -- รายการเอกสาร: p = {period:'YYYY-MM', jobRef, docType, limit}
@@ -3192,6 +3340,8 @@ language sql stable set search_path = pg_catalog, __SCHEMA__ as $$
     'description', r.description, 'base', r.base_amount, 'vat', r.vat_amount, 'total', r.total, 'createdByEmail', r.created_by_email,
     'lateClaim', ((substr(r.claim_period, 1, 4)::int * 12 + substr(r.claim_period, 6, 2)::int) - (extract(year from r.invoice_date)::int * 12 + extract(month from r.invoice_date)::int)) > 6
                  or __SCHEMA__._acct_months_since(r.invoice_date, __SCHEMA__._acct_today()) > 6,
+    'voucherId', (select v.voucher_id from __SCHEMA__.acct_vouchers v where v.garage_id = r.garage_id and v.purchase_id = r.purchase_id and v.voided_at is null order by v.created_at desc limit 1),
+    'voucherNo', (select v.doc_no from __SCHEMA__.acct_vouchers v where v.garage_id = r.garage_id and v.purchase_id = r.purchase_id and v.voided_at is null order by v.created_at desc limit 1),
     'createdAt', __SCHEMA__._iso(r.created_at), 'voidedAt', __SCHEMA__._iso(r.voided_at), 'voidReason', r.void_reason)
 $$;
 
@@ -3298,6 +3448,139 @@ begin
            'imageData', s.image_data, 'contentHash', s.content_hash, 'currentHash', h, 'valid', h is not null and s.content_hash = h,
            'signedAt', __SCHEMA__._iso(s.signed_at), 'recordedByEmail', s.recorded_by_email) order by s.signed_at)
     from __SCHEMA__.acct_signatures s where s.garage_id = g and s.target_kind = p_kind and s.target_id = p_id), '[]'::jsonb);
+end $$;
+
+-- ── ใบสำคัญจ่าย ──
+create or replace function __SCHEMA__._acct_voucher_json(v __SCHEMA__.acct_vouchers) returns jsonb
+language sql stable security definer set search_path = pg_catalog, __SCHEMA__ as $$
+  select jsonb_build_object('voucherId', v.voucher_id, 'docNo', v.doc_no, 'issueDate', v.issue_date,
+    'status', case when v.voided_at is null then 'issued' else 'cancelled' end,
+    'payer', v.payer, 'payee', v.payee, 'lines', v.lines, 'total', v.total, 'vat', v.vat_amount, 'method', v.method, 'reference', v.reference,
+    'whtRate', v.wht_rate, 'whtBase', v.wht_base, 'whtAmount', v.wht_amount, 'netPaid', v.net_paid, 'note', v.note,
+    'purchaseId', v.purchase_id,
+    'purchaseInvoiceNo', (select r.invoice_no from __SCHEMA__.acct_purchases r where r.garage_id = v.garage_id and r.purchase_id = v.purchase_id),
+    'purchaseSupplier', (select r.supplier_name from __SCHEMA__.acct_purchases r where r.garage_id = v.garage_id and r.purchase_id = v.purchase_id),
+    'contentHash', v.content_hash, 'createdByEmail', v.created_by_email, 'createdAt', __SCHEMA__._iso(v.created_at),
+    'voidedAt', __SCHEMA__._iso(v.voided_at), 'voidedByEmail', v.voided_by_email, 'voidReason', v.void_reason,
+    'signedRoles', coalesce((select jsonb_agg(distinct s.signer_role) from __SCHEMA__.acct_voucher_signatures s
+                              where s.garage_id = v.garage_id and s.voucher_id = v.voucher_id), '[]'::jsonb))
+$$;
+
+-- p = {payee:{name,address?,taxId?}, lines:[{name, amount}], vat? (VAT ที่รวมอยู่ในยอดรวม), method:'cash'|'transfer'|'cheque', reference?,
+--      withWht?, whtRate? (ค่าเริ่มต้น = ตั้งค่าอู่ 3%), note?, purchaseId?, issueDate? (ไม่เกินวันนี้)}
+-- หัก ณ ที่จ่าย = ฐานก่อน VAT × อัตรา ; จ่ายสุทธิ = ยอดรวม − ภาษีหัก ณ ที่จ่าย
+create or replace function __SCHEMA__.app_acct_issue_voucher(p jsonb) returns jsonb
+language plpgsql security definer set search_path = pg_catalog, __SCHEMA__ as $$
+#variable_conflict use_variable
+declare
+  g uuid := __SCHEMA__._acct_guard('issue'); s jsonb := __SCHEMA__._acct_settings_json(g);
+  d date := coalesce(nullif(p->>'issueDate', '')::date, __SCHEMA__._acct_today());
+  l jsonb; out_lines jsonb := '[]'::jsonb; nm text; amt numeric; total numeric := 0; vat numeric := round(coalesce(nullif(p->>'vat', '')::numeric, 0), 2);
+  m text := coalesce(p->>'method', ''); rate numeric := 0; wbase numeric := 0; wamt numeric := 0;
+  payee jsonb; payer jsonb; purchase_id uuid := nullif(p->>'purchaseId', '')::uuid;
+  fmt jsonb; per text; pkey text; n int; dno text; vid uuid := gen_random_uuid(); content jsonb; v __SCHEMA__.acct_vouchers;
+begin
+  if m not in ('cash','transfer','cheque') then raise exception 'เลือกวิธีจ่ายเงิน (เงินสด / โอน / เช็ค)'; end if;
+  if d > __SCHEMA__._acct_today() then raise exception 'วันที่ใบสำคัญจ่ายต้องไม่เป็นวันในอนาคต'; end if;
+  if d < __SCHEMA__._acct_today() - 400 then raise exception 'วันที่ใบสำคัญจ่ายย้อนหลังเกินไป'; end if;
+  if btrim(coalesce(p->'payee'->>'name', '')) = '' then raise exception 'ใส่ชื่อผู้รับเงิน'; end if;
+  payee := jsonb_build_object('name', left(btrim(p->'payee'->>'name'), 200), 'address', left(btrim(coalesce(p->'payee'->>'address', '')), 300),
+                              'taxId', __SCHEMA__._acct_check_tax_id(p->'payee'->>'taxId', 'ผู้รับเงิน'));
+  if jsonb_typeof(p->'lines') is distinct from 'array' or jsonb_array_length(p->'lines') = 0 then raise exception 'ต้องมีรายการอย่างน้อย 1 รายการ'; end if;
+  if jsonb_array_length(p->'lines') > 100 then raise exception 'รายการเกิน 100 บรรทัด'; end if;
+  for l in select value from jsonb_array_elements(p->'lines') loop
+    nm := btrim(coalesce(l->>'name', ''));
+    if nm = '' then raise exception 'รายการต้องมีคำอธิบาย'; end if;
+    amt := round(coalesce(nullif(l->>'amount', '')::numeric, 0), 2);
+    if amt <= 0 or amt > 100000000 then raise exception 'จำนวนเงินของรายการต้องมากกว่า 0'; end if;
+    total := total + amt;
+    out_lines := out_lines || jsonb_build_object('name', left(nm, 300), 'amount', amt);
+  end loop;
+  if vat < 0 or vat >= total then raise exception 'VAT ที่รวมอยู่ในยอดต้องน้อยกว่ายอดรวม'; end if;
+  if coalesce((p->>'withWht')::boolean, false) then
+    rate := coalesce(nullif(p->>'whtRate', '')::numeric, (s->>'whtDefaultRate')::numeric, 3);
+    if rate <= 0 or rate > 15 then raise exception 'อัตราหัก ณ ที่จ่ายต้องอยู่ระหว่าง 0–15%%'; end if;
+    wbase := total - vat;
+    wamt := round(wbase * rate / 100, 2);
+  end if;
+  if purchase_id is not null then
+    perform 1 from __SCHEMA__.acct_purchases r where r.garage_id = g and r.purchase_id = purchase_id and r.voided_at is null;
+    if not found then raise exception 'ไม่พบรายการภาษีซื้อที่จะผูก (หรือถูกยกเลิกแล้ว)'; end if;
+  end if;
+  payer := jsonb_build_object('name', coalesce(nullif(s->>'legalName', ''), s->>'garageName'), 'address', coalesce(nullif(s->>'address', ''), s->>'garageAddress'),
+                              'taxId', s->>'taxId', 'branchKind', s->>'branchKind', 'branchNo', s->>'branchNo',
+                              'phone', coalesce(nullif(s->>'phone', ''), s->>'garagePhone'));
+  fmt := s->'docFormats';
+  per := coalesce(fmt->'payment_voucher'->>'period', 'month');
+  pkey := __SCHEMA__._acct_period_key(per, fmt->>'yearStyle', d);
+  insert into __SCHEMA__.acct_counters as c (garage_id, doc_type, period_key, last_number) values (g, 'payment_voucher', pkey, 1)
+  on conflict (garage_id, doc_type, period_key) do update set last_number = c.last_number + 1
+  returning last_number into n;
+  dno := (fmt->'payment_voucher'->>'prefix') || pkey || '-' || lpad(n::text, greatest((fmt->>'width')::int, length(n::text)), '0');
+  content := jsonb_build_object('docNo', dno, 'issueDate', d, 'payer', payer, 'payee', payee, 'lines', out_lines, 'total', total, 'vat', vat,
+    'method', m, 'reference', left(btrim(coalesce(p->>'reference', '')), 120), 'whtRate', rate, 'whtBase', wbase, 'whtAmount', wamt,
+    'netPaid', total - wamt, 'note', left(btrim(coalesce(p->>'note', '')), 500), 'purchaseId', purchase_id);
+  insert into __SCHEMA__.acct_vouchers (garage_id, voucher_id, doc_no, period_key, seq, issue_date, payer, payee, lines, total, vat_amount, method, reference,
+         wht_rate, wht_base, wht_amount, net_paid, note, purchase_id, content_hash, created_by, created_by_email)
+  values (g, vid, dno, pkey, n, d, payer, payee, out_lines, total, vat, m, left(btrim(coalesce(p->>'reference', '')), 120),
+          rate, wbase, wamt, total - wamt, left(btrim(coalesce(p->>'note', '')), 500), purchase_id, __SCHEMA__._acct_sha(content),
+          __SCHEMA__.current_user_id(), __SCHEMA__._acct_me_email())
+  returning * into v;
+  return __SCHEMA__._acct_voucher_json(v);
+end $$;
+
+create or replace function __SCHEMA__.app_acct_void_voucher(p_voucher uuid, p_reason text) returns jsonb
+language plpgsql security definer set search_path = pg_catalog, __SCHEMA__ as $$
+declare g uuid := __SCHEMA__._acct_guard('issue'); v __SCHEMA__.acct_vouchers;
+begin
+  if btrim(coalesce(p_reason, '')) = '' then raise exception 'ใส่เหตุผลการยกเลิก'; end if;
+  update __SCHEMA__.acct_vouchers set voided_at = now(), voided_by_email = __SCHEMA__._acct_me_email(), void_reason = left(btrim(p_reason), 500)
+   where garage_id = g and voucher_id = p_voucher and voided_at is null returning * into v;
+  if not found then raise exception 'ไม่พบใบสำคัญจ่าย หรือยกเลิกไปแล้ว'; end if;
+  return __SCHEMA__._acct_voucher_json(v);
+end $$;
+
+create or replace function __SCHEMA__.app_acct_vouchers(p_period text default null) returns jsonb
+language plpgsql stable security definer set search_path = pg_catalog, __SCHEMA__ as $$
+declare g uuid := __SCHEMA__._acct_guard('read');
+begin
+  if nullif(p_period, '') is not null and p_period !~ '^[0-9]{4}-(0[1-9]|1[0-2])$' then raise exception 'งวดต้องเป็น YYYY-MM'; end if;
+  return coalesce((select jsonb_agg(__SCHEMA__._acct_voucher_json(v) order by v.issue_date desc, v.created_at desc) from __SCHEMA__.acct_vouchers v
+    where v.garage_id = g and (nullif(p_period, '') is null or to_char(v.issue_date, 'YYYY-MM') = p_period)), '[]'::jsonb);
+end $$;
+
+create or replace function __SCHEMA__._acct_voucher_signatures(g uuid, p_voucher uuid) returns jsonb
+language sql stable security definer set search_path = pg_catalog, __SCHEMA__ as $$
+  select coalesce((select jsonb_agg(jsonb_build_object('signatureId', s.signature_id, 'signerRole', s.signer_role, 'signerName', s.signer_name,
+           'imageData', s.image_data, 'contentHash', s.content_hash, 'valid', s.content_hash = v.content_hash,
+           'signedAt', __SCHEMA__._iso(s.signed_at), 'recordedByEmail', s.recorded_by_email) order by s.signed_at)
+    from __SCHEMA__.acct_voucher_signatures s join __SCHEMA__.acct_vouchers v on v.garage_id = s.garage_id and v.voucher_id = s.voucher_id
+    where s.garage_id = g and s.voucher_id = p_voucher), '[]'::jsonb)
+$$;
+
+create or replace function __SCHEMA__.app_acct_voucher(p_voucher uuid) returns jsonb
+language plpgsql stable security definer set search_path = pg_catalog, __SCHEMA__ as $$
+declare g uuid := __SCHEMA__._acct_guard('read'); v __SCHEMA__.acct_vouchers;
+begin
+  select * into v from __SCHEMA__.acct_vouchers where garage_id = g and voucher_id = p_voucher;
+  if not found then raise exception 'ไม่พบใบสำคัญจ่าย'; end if;
+  return __SCHEMA__._acct_voucher_json(v) || jsonb_build_object('signatures', __SCHEMA__._acct_voucher_signatures(g, p_voucher));
+end $$;
+
+-- p = {voucherId, signerRole:'payer'|'payee'|'approver', signerName, imageData}  (เซ็นได้เฉพาะใบที่ยังไม่ยกเลิก)
+create or replace function __SCHEMA__.app_acct_sign_voucher(p jsonb) returns jsonb
+language plpgsql security definer set search_path = pg_catalog, __SCHEMA__ as $$
+declare g uuid := __SCHEMA__._acct_guard('issue'); v __SCHEMA__.acct_vouchers; r __SCHEMA__.acct_voucher_signatures;
+begin
+  if coalesce(p->>'signerRole', '') not in ('payer','payee','approver') then raise exception 'เลือกผู้เซ็น (ผู้จ่ายเงิน/ผู้รับเงิน/ผู้อนุมัติ)'; end if;
+  if btrim(coalesce(p->>'signerName', '')) = '' then raise exception 'ใส่ชื่อผู้เซ็น'; end if;
+  if coalesce(p->>'imageData', '') not like 'data:image/png;base64,%' or length(p->>'imageData') > 400000 then raise exception 'รูปลายเซ็นไม่ถูกต้องหรือใหญ่เกิน'; end if;
+  select * into v from __SCHEMA__.acct_vouchers where garage_id = g and voucher_id = nullif(p->>'voucherId', '')::uuid and voided_at is null;
+  if not found then raise exception 'ไม่พบใบสำคัญจ่ายที่จะเซ็น (หรือถูกยกเลิกแล้ว)'; end if;
+  insert into __SCHEMA__.acct_voucher_signatures (garage_id, voucher_id, signer_role, signer_name, image_data, content_hash, recorded_by, recorded_by_email)
+  values (g, v.voucher_id, p->>'signerRole', left(btrim(p->>'signerName'), 200), p->>'imageData', v.content_hash, __SCHEMA__.current_user_id(), __SCHEMA__._acct_me_email())
+  returning * into r;
+  return jsonb_build_object('signatureId', r.signature_id, 'contentHash', r.content_hash, 'signedAt', __SCHEMA__._iso(r.signed_at), 'valid', true);
 end $$;
 
 -- ───────── ประวัติการแก้ไข (history) ─────────
@@ -3733,7 +4016,8 @@ revoke insert, update, delete on __SCHEMA__.platform_admins from authenticated;
 revoke insert, update, delete on __SCHEMA__.platform_audit, __SCHEMA__.platform_snapshots from authenticated;
 revoke update on __SCHEMA__.app_users from authenticated;
 revoke insert, update, delete on __SCHEMA__.acct_settings, __SCHEMA__.acct_parties, __SCHEMA__.acct_counters, __SCHEMA__.acct_documents,
-  __SCHEMA__.acct_payments, __SCHEMA__.acct_purchases, __SCHEMA__.acct_signatures, __SCHEMA__.acct_deposit_tax from authenticated;
+  __SCHEMA__.acct_payments, __SCHEMA__.acct_purchases, __SCHEMA__.acct_signatures, __SCHEMA__.acct_deposit_tax,
+  __SCHEMA__.acct_vouchers, __SCHEMA__.acct_voucher_signatures from authenticated;
 grant update (display_name) on __SCHEMA__.app_users to authenticated;
 grant usage on all sequences in schema __SCHEMA__ to service_role;
 grant execute on function __SCHEMA__.current_user_id(), __SCHEMA__.active_garage_id(), __SCHEMA__.has_access(uuid, uuid, text[]),
@@ -3751,7 +4035,9 @@ grant execute on function __SCHEMA__.app_acct_settings(), __SCHEMA__.app_acct_se
   __SCHEMA__.app_acct_documents(jsonb), __SCHEMA__.app_acct_document(uuid), __SCHEMA__.app_acct_record_payment(jsonb),
   __SCHEMA__.app_acct_void_payment(uuid, text), __SCHEMA__.app_acct_apply_deposit(uuid, uuid), __SCHEMA__.app_acct_payments(jsonb),
   __SCHEMA__.app_acct_receivables(date), __SCHEMA__.app_acct_add_purchase(jsonb), __SCHEMA__.app_acct_void_purchase(uuid, text),
-  __SCHEMA__.app_acct_purchases(text), __SCHEMA__.app_acct_sign(jsonb), __SCHEMA__.app_acct_signatures(text, text)
+  __SCHEMA__.app_acct_purchases(text), __SCHEMA__.app_acct_sign(jsonb), __SCHEMA__.app_acct_signatures(text, text),
+  __SCHEMA__.app_acct_void_reissue(jsonb), __SCHEMA__.app_acct_issue_voucher(jsonb), __SCHEMA__.app_acct_void_voucher(uuid, text),
+  __SCHEMA__.app_acct_vouchers(text), __SCHEMA__.app_acct_voucher(uuid), __SCHEMA__.app_acct_sign_voucher(jsonb)
   to authenticated, service_role;
 -- คอนโซลผู้ดูแลแพลตฟอร์ม — ทุกฟังก์ชันตรวจ is_platform_admin() ภายใน (ผู้ใช้อื่นเรียกได้แต่ถูกปฏิเสธ)
 grant execute on function __SCHEMA__.platform_log(text, uuid, jsonb), __SCHEMA__.platform_garage_stats(),

@@ -8,10 +8,10 @@ import { Field } from "@/components/ui/label";
 import type { AcctCtx } from "@/components/acct/ctx";
 import { acctCancelFn, acctDocumentsFn } from "@/lib/acct/acct.functions";
 import { errText, money, monthNow } from "@/lib/acct/client";
-import { DOC_TYPE_LABEL, DOC_TYPES, PAY_STATUS_LABEL, TAX_DOC_TYPES, type AcctDoc, type DocType } from "@/lib/acct/types";
+import { activeFinalTaxInvoice, DOC_TYPE_LABEL, DOC_TYPES, PAY_STATUS_LABEL, TAX_DOC_TYPES, type AcctDoc, type DocType } from "@/lib/acct/types";
 
 /** เอกสารต่อไปที่ออกจากเอกสารนี้ได้ */
-function nextTypes(doc: AcctDoc, vat: boolean, cnAbb: boolean): DocType[] {
+function nextTypes(doc: AcctDoc, vat: boolean, cnAbb: boolean, hasFinal: boolean): DocType[] {
   if (doc.status !== "issued") return [];
   const t = doc.docType;
   const out: DocType[] = [];
@@ -20,10 +20,11 @@ function nextTypes(doc: AcctDoc, vat: boolean, cnAbb: boolean): DocType[] {
   if (t === "tax_invoice") out.push("receipt", "credit_note", "debit_note");
   // ใบกำกับภาษีอย่างย่อ: มีใบลดหนี้เฉพาะเมื่อเจ้าของเปิดในการตั้งค่าภาษี (ค่าเริ่มต้น = ไม่มี)
   if (t === "tax_invoice_abb") out.push("receipt", ...(cnAbb ? (["credit_note"] as DocType[]) : []), "debit_note");
-  return out.filter((x) => vat || !TAX_DOC_TYPES.includes(x));
+  // ใบกำกับภาษีเต็มรูปใบสุดท้าย: มีที่ใช้งานอยู่แล้ว (ใบงาน/ใบแจ้งหนี้เดียวกัน) = ไม่เสนอให้ออกใบที่สอง (เซิร์ฟเวอร์ตรวจซ้ำ)
+  return out.filter((x) => (vat || !TAX_DOC_TYPES.includes(x)) && !(x === "tax_invoice" && hasFinal));
 }
 
-export function DocsTab({ ctx, onNew }: { ctx: AcctCtx; onNew: (type?: DocType, ref?: string) => void }) {
+export function DocsTab({ ctx, onNew, onReplace }: { ctx: AcctCtx; onNew: (type?: DocType, ref?: string) => void; onReplace: (docId: string) => void }) {
   const [period, setPeriod] = useState(monthNow());
   const [type, setType] = useState<"" | DocType>("");
   const [docs, setDocs] = useState<AcctDoc[]>([]);
@@ -81,17 +82,30 @@ export function DocsTab({ ctx, onNew }: { ctx: AcctCtx; onNew: (type?: DocType, 
                 <td className="p-2">{[d.jobNo, d.vehicle.plate].filter(Boolean).join(" · ")}</td>
                 <td className="p-2 text-right">{money(d.total)}</td>
                 <td className="p-2">
-                  {d.status === "cancelled" ? <span className="text-danger">ยกเลิก — {d.cancelReason}</span> : PAY_STATUS_LABEL[d.payStatus] || "ออกแล้ว"}
+                  {d.status === "cancelled" ? (
+                    <span className="text-danger" data-testid="doc-cancelled">
+                      ยกเลิก — {d.cancelReason}
+                      {d.replacedByDocNo ? <> · <span data-testid="doc-replaced-by">ออกแทนด้วย {d.replacedByDocNo}</span></> : null}
+                    </span>
+                  ) : (
+                    <>
+                      {PAY_STATUS_LABEL[d.payStatus] || "ออกแล้ว"}
+                      {d.replacesDocNo ? <span className="block text-xs text-muted" data-testid="doc-replaces">ออกแทนใบเลขที่ {d.replacesDocNo}</span> : null}
+                    </>
+                  )}
                 </td>
                 <td className="p-2">
                   <div className="flex flex-wrap justify-end gap-1">
                     {ctx.settings.canIssue
-                      ? nextTypes(d, ctx.settings.vatRegistered, Boolean(ctx.settings.cnAllowAbbreviated)).map((t) => (
+                      ? nextTypes(d, ctx.settings.vatRegistered, Boolean(ctx.settings.cnAllowAbbreviated), Boolean(activeFinalTaxInvoice(docs, d.jobRef, d.rootDocId))).map((t) => (
                           <Button key={t} type="button" size="sm" variant="ghost" onClick={() => onNew(t, d.docId)} data-testid={`next-${t}`}>
                             → {DOC_TYPE_LABEL[t]}
                           </Button>
                         ))
                       : null}
+                    {ctx.settings.canIssue && d.status === "issued" && d.docType === "tax_invoice" && !d.depositTaxInvoice ? (
+                      <Button type="button" size="sm" variant="ghost" onClick={() => onReplace(d.docId)} data-testid="void-reissue">ยกเลิกแล้วออกใบใหม่</Button>
+                    ) : null}
                     {ctx.settings.canIssue && d.status === "issued" ? (
                       <Button type="button" size="sm" variant="ghost" className="text-danger" onClick={() => void cancel(d)}>ยกเลิก</Button>
                     ) : null}

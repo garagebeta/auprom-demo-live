@@ -24,6 +24,12 @@ const RPC = {
   purchases: { fn: "app_acct_purchases", args: ["text"] },
   sign: { fn: "app_acct_sign", args: ["jsonb"] },
   signatures: { fn: "app_acct_signatures", args: ["text", "text"] },
+  voidReissue: { fn: "app_acct_void_reissue", args: ["jsonb"] },
+  issueVoucher: { fn: "app_acct_issue_voucher", args: ["jsonb"] },
+  voidVoucher: { fn: "app_acct_void_voucher", args: ["uuid", "text"] },
+  vouchers: { fn: "app_acct_vouchers", args: ["text"] },
+  voucher: { fn: "app_acct_voucher", args: ["uuid"] },
+  signVoucher: { fn: "app_acct_sign_voucher", args: ["jsonb"] },
 } as const;
 export type AcctOp = keyof typeof RPC;
 

@@ -9,6 +9,7 @@ import { PurchasesTab } from "@/components/acct/purchases-tab";
 import { ReportsTab } from "@/components/acct/reports-tab";
 import { PartiesTab } from "@/components/acct/parties-tab";
 import { SettingsTab } from "@/components/acct/settings-tab";
+import { VouchersTab } from "@/components/acct/vouchers-tab";
 import { acctPartiesFn, acctSettingsFn } from "@/lib/acct/acct.functions";
 import { errText } from "@/lib/acct/client";
 import type { AcctCtx } from "@/components/acct/ctx";
@@ -21,13 +22,14 @@ const TABS = [
   { id: "issue", label: "ออกเอกสาร" },
   { id: "pay", label: "รับชำระ / ลูกหนี้" },
   { id: "purchase", label: "ภาษีซื้อ" },
+  { id: "voucher", label: "ใบสำคัญจ่าย" },
   { id: "report", label: "รายงาน / ส่งออก" },
   { id: "party", label: "ลูกค้า / ประกัน" },
   { id: "settings", label: "ตั้งค่าภาษี" },
 ] as const;
 type Tab = (typeof TABS)[number]["id"];
 
-type Search = { tab?: Tab; job?: string; type?: DocType; ref?: string; deposit?: string };
+type Search = { tab?: Tab; job?: string; type?: DocType; ref?: string; deposit?: string; replace?: string; purchase?: string };
 export const Route = createFileRoute("/billing")({
   validateSearch: (s: Record<string, unknown>): Search => ({
     ...(typeof s.tab === "string" && TABS.some((t) => t.id === s.tab) ? { tab: s.tab as Tab } : {}),
@@ -35,6 +37,8 @@ export const Route = createFileRoute("/billing")({
     ...(typeof s.type === "string" && s.type ? { type: s.type as DocType } : {}),
     ...(typeof s.ref === "string" && s.ref ? { ref: s.ref } : {}),
     ...(typeof s.deposit === "string" && s.deposit ? { deposit: s.deposit } : {}),
+    ...(typeof s.replace === "string" && s.replace ? { replace: s.replace } : {}),
+    ...(typeof s.purchase === "string" && s.purchase ? { purchase: s.purchase } : {}),
   }),
   component: BillingPage,
 });
@@ -55,7 +59,7 @@ function BillingPage() {
 function BillingBody() {
   const search = Route.useSearch();
   const navigate = useNavigate({ from: "/billing" });
-  const tab: Tab = search.tab ?? (search.job || search.ref ? "issue" : "docs");
+  const tab: Tab = search.tab ?? (search.job || search.ref || search.replace ? "issue" : "docs");
   const [settings, setSettings] = useState<AcctSettings | null>(null);
   const [parties, setParties] = useState<Party[]>([]);
   const [error, setError] = useState("");
@@ -98,10 +102,11 @@ function BillingBody() {
           </button>
         ))}
       </div>
-      {tab === "docs" ? <DocsTab ctx={ctx} onNew={(type, ref) => go("issue", { type, ref })} /> : null}
-      {tab === "issue" ? <IssueForm key={`${search.job ?? ""}|${search.type ?? ""}|${search.ref ?? ""}|${search.deposit ?? ""}`} ctx={ctx} jobId={search.job} initialType={search.type} refDocId={search.ref} depositId={search.deposit} /> : null}
+      {tab === "docs" ? <DocsTab ctx={ctx} onNew={(type, ref) => go("issue", { type, ref })} onReplace={(docId) => go("issue", { type: "tax_invoice", replace: docId })} /> : null}
+      {tab === "issue" ? <IssueForm key={`${search.job ?? ""}|${search.type ?? ""}|${search.ref ?? ""}|${search.deposit ?? ""}|${search.replace ?? ""}`} ctx={ctx} jobId={search.job} initialType={search.type} refDocId={search.ref} depositId={search.deposit} replaceDocId={search.replace} /> : null}
       {tab === "pay" ? <PaymentsTab ctx={ctx} /> : null}
-      {tab === "purchase" ? <PurchasesTab ctx={ctx} /> : null}
+      {tab === "purchase" ? <PurchasesTab ctx={ctx} onVoucher={(purchaseId) => go("voucher", { purchase: purchaseId })} /> : null}
+      {tab === "voucher" ? <VouchersTab key={search.purchase ?? ""} ctx={ctx} fromPurchase={search.purchase} /> : null}
       {tab === "report" ? <ReportsTab ctx={ctx} /> : null}
       {tab === "party" ? <PartiesTab ctx={ctx} /> : null}
       {tab === "settings" ? <SettingsTab ctx={ctx} /> : null}

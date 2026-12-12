@@ -7,7 +7,8 @@ import { crc16, normalizePromptPayId, promptPayPayload } from "./promptpay.ts";
 import { agingBucket, agingSummary, claimMonthGap, isLateClaim, isLateEntry, goodsReport, jobMargin, purchaseVatReport, salesVatReport } from "./reports.ts";
 import { paymentsGeneric, salesFlowAccount, salesGeneric, salesPeak, toCsv } from "./export.ts";
 import { buildXlsx, crc32 } from "./xlsx.ts";
-import { branchLabel, docTitle, isValidTaxId, type AcctDoc, type DocLine, type Receivable } from "./types.ts";
+import { activeFinalTaxInvoice, branchLabel, docTitle, isValidTaxId, type AcctDoc, type DocLine, type Receivable } from "./types.ts";
+import { computeVoucher } from "./voucher.ts";
 
 type VatCase = { name: string; vat: boolean; rate: number; incl: boolean; discount: number; lines: DocLine[]; expect: Record<string, number> };
 const cases = JSON.parse(readFileSync(new URL("./vat-cases.json", import.meta.url), "utf8")) as VatCase[];
@@ -283,4 +284,41 @@ test("input VAT entered more than 6 months after the invoice month is flagged ev
   assert.equal(isLateEntry("2026-06-01", "", "2026-12"), false);
   assert.equal(isLateEntry("2026-04-10", "2026-12", "2026-05"), true);
   assert.equal(isLateClaim({ invoiceDate: "2026-04-10", claimPeriod: "2026-04" }, "2026-12"), true);
+});
+
+test("void & reissue: voided final invoice adds nothing to the output VAT, the replacement carries the deposit offset once", () => {
+  const off = [{ paymentId: "p", docId: "d", docNo: "TX2612-0010", issueDate: "2026-12-05", base: 1000, vat: 70, total: 1070 }];
+  const voided = doc({ docNo: "TX2612-0011", docId: "old", status: "cancelled", cancelReason: "ยกเลิกแล้วออกใบใหม่: ชื่อผิด", replacedByDocNo: "TX2612-0012", base: 1500.5, vat: 105.04, total: 1605.54, depositOffsets: off });
+  const fresh = doc({ docNo: "TX2612-0012", docId: "new", replacesDocNo: "TX2612-0011", base: 1500.5, vat: 105.04, total: 1605.54, depositOffsets: off });
+  const dep = doc({ docNo: "TX2612-0010", docId: "d", depositTaxInvoice: true, base: 1000, vat: 70, total: 1070, receivable: false });
+  const r = salesVatReport([dep, voided, fresh], "2026-12");
+  // VAT เต็มของงานนี้ 105.04 ถูกนับครั้งเดียว: ใบมัดจำ 70 + ใบใหม่ (105.04 − 70) = 105.04 ; ใบที่ยกเลิก = 0
+  assert.deepEqual([r.base, r.vat], [1500.5, 105.04]);
+  const row = (no: string) => r.rows.find((x) => x.docNo === no)!;
+  assert.deepEqual([row("TX2612-0011").base, row("TX2612-0011").vat], [0, 0]);
+  assert.match(row("TX2612-0011").note, /ยกเลิก/);
+  assert.deepEqual([row("TX2612-0012").base, row("TX2612-0012").vat], [500.5, 35.04]);
+});
+
+test("one active final tax invoice per job/root: cancelled, deposit and other-job invoices do not count", () => {
+  const docs = [
+    doc({ docId: "a", jobRef: "job-1", status: "cancelled" }),
+    doc({ docId: "b", jobRef: "job-1", depositTaxInvoice: true }),
+    doc({ docId: "c", jobRef: "job-2" }),
+    doc({ docId: "d", docType: "tax_invoice_abb", jobRef: "job-1" }),
+  ];
+  assert.equal(activeFinalTaxInvoice(docs, "job-1"), undefined);
+  assert.equal(activeFinalTaxInvoice(docs, "job-2")?.docId, "c");
+  assert.equal(activeFinalTaxInvoice(docs, "")?.docId, undefined);
+  const withRoot = [...docs, doc({ docId: "e", jobRef: "", rootDocId: "iv-1" })];
+  assert.equal(activeFinalTaxInvoice(withRoot, "", "iv-1")?.docId, "e");
+  assert.equal(activeFinalTaxInvoice(withRoot, "", "iv-2"), undefined);
+});
+
+test("payment voucher math: WHT 3% on the pre-VAT amount, net paid, no WHT when off", () => {
+  assert.deepEqual(computeVoucher([3000, 2000], { withWht: true }), { total: 5000, vat: 0, whtBase: 5000, whtRate: 3, whtAmount: 150, netPaid: 4850 });
+  assert.deepEqual(computeVoucher([1070], { vat: 70, withWht: true, whtRate: 3 }), { total: 1070, vat: 70, whtBase: 1000, whtRate: 3, whtAmount: 30, netPaid: 1040 });
+  assert.deepEqual(computeVoucher([420.5]), { total: 420.5, vat: 0, whtBase: 0, whtRate: 0, whtAmount: 0, netPaid: 420.5 });
+  assert.equal(computeVoucher([0.1, 0.2]).total, 0.3, "ผลรวมปัด 2 ตำแหน่ง ไม่มีเศษลอยตัว");
+  assert.equal(computeVoucher([333.33], { withWht: true }).whtAmount, 10, "333.33 × 3% = 9.9999 → 10.00");
 });

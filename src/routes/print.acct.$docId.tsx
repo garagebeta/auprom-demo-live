@@ -86,7 +86,7 @@ function AcctPrintPage() {
           </div>
         </div>
         <p className="text-sm text-muted">
-          เอกสารที่ออกแล้วแก้ไขไม่ได้ ถ้าผิดให้ยกเลิก (พร้อมเหตุผล) หรือออกใบลดหนี้/ใบเพิ่มหนี้ · สถานะชำระ: <b data-testid="pay-status">{PAY_STATUS_LABEL[doc.payStatus] || "—"}</b>
+          เอกสารที่ออกแล้วแก้ไขไม่ได้ ถ้าผิดให้ยกเลิก (พร้อมเหตุผล) หรือออกใบลดหนี้/ใบเพิ่มหนี้ · พิมพ์ซ้ำ = สำเนา (เลขที่ วันที่ รายการ ยอด ตรงกับต้นฉบับ) · สถานะชำระ: <b data-testid="pay-status">{PAY_STATUS_LABEL[doc.payStatus] || "—"}</b>
           {doc.balance ? <> · ค้างชำระ <b data-testid="outstanding">{money(outstanding)}</b> บาท</> : null}
         </p>
         {doc.signatures.length ? <SignatureList signatures={doc.signatures} /> : null}
@@ -96,6 +96,9 @@ function AcctPrintPage() {
         <div className="print-sheet" data-testid="acct-sheet" style={{ position: "relative" }}>
           {doc.status === "cancelled" ? (
             <div aria-hidden style={{ position: "absolute", inset: "35% 0 auto 0", textAlign: "center", fontSize: "64pt", color: "rgba(160,30,30,0.18)", transform: "rotate(-18deg)", fontWeight: 700 }}>ยกเลิก</div>
+          ) : null}
+          {copy ? (
+            <div aria-hidden data-testid="copy-mark" style={{ position: "absolute", inset: "55% 0 auto 0", textAlign: "center", fontSize: "56pt", color: "rgba(60,60,60,0.12)", transform: "rotate(-18deg)", fontWeight: 700, pointerEvents: "none" }}>สำเนา</div>
           ) : null}
           <div className="pd-head">
             <div className="pd-shop">
@@ -108,6 +111,7 @@ function AcctPrintPage() {
               <p className="pd-title-main" data-testid="doc-title">{title}</p>
               <p className="pd-title-sub">{SUBTITLE[doc.docType]} · {copy ? "สำเนา" : "ต้นฉบับ"}</p>
               {doc.depositTaxInvoice ? <p className="pd-title-sub" data-testid="deposit-tax-label">ค่ามัดจำ</p> : null}
+              {doc.replacesDocNo ? <p className="pd-title-sub" data-testid="replaces-label">ออกแทนใบเลขที่ {doc.replacesDocNo}</p> : null}
               <div className="pd-title-meta">
                 <p>เลขที่ <b data-testid="doc-no">{doc.docNo}</b></p>
                 <p>วันที่ {thaiDateTime(doc.issueDate)}</p>
@@ -182,7 +186,7 @@ function AcctPrintPage() {
               {doc.vatRegistered && doc.pricesIncludeVat ? <p className="pd-text">ราคาสินค้า/บริการรวมภาษีมูลค่าเพิ่มแล้ว</p> : null}
               {!doc.vatRegistered ? <p className="pd-text">ผู้ขายไม่ได้จดทะเบียนภาษีมูลค่าเพิ่ม</p> : null}
               {doc.note ? <p className="pd-text">หมายเหตุ: {doc.note}</p> : null}
-              {doc.status === "cancelled" ? <p className="pd-text" style={{ color: "#a01e1e" }}>ยกเลิกเมื่อ {thaiDateTime(doc.cancelledAt ?? "")} โดย {doc.cancelledByEmail} — {doc.cancelReason}</p> : null}
+              {doc.status === "cancelled" ? <p className="pd-text" style={{ color: "#a01e1e" }}>ยกเลิกเมื่อ {thaiDateTime(doc.cancelledAt ?? "")} โดย {doc.cancelledByEmail} — {doc.cancelReason}{doc.replacedByDocNo ? ` · ออกแทนด้วยใบเลขที่ ${doc.replacedByDocNo}` : ""}</p> : null}
             </div>
             <table className="pd-table">
               <tbody>

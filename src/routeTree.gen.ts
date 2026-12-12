@@ -32,6 +32,7 @@ import { Route as ApiDriveCallbackRouteImport } from './routes/api/drive/callbac
 import { Route as PrintAcctDocIdRouteImport } from './routes/print.acct.$docId'
 import { Route as PrintIntakeJobIdRouteImport } from './routes/print.intake.$jobId'
 import { Route as PrintInvoiceJobIdRouteImport } from './routes/print.invoice.$jobId'
+import { Route as PrintVoucherVoucherIdRouteImport } from './routes/print.voucher.$voucherId'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -148,6 +149,11 @@ const PrintInvoiceJobIdRoute = PrintInvoiceJobIdRouteImport.update({
   path: '/print/invoice/$jobId',
   getParentRoute: () => rootRouteImport,
 } as any)
+const PrintVoucherVoucherIdRoute = PrintVoucherVoucherIdRouteImport.update({
+  id: '/print/voucher/$voucherId',
+  path: '/print/voucher/$voucherId',
+  getParentRoute: () => rootRouteImport,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
@@ -173,6 +179,7 @@ export interface FileRoutesByFullPath {
   '/print/acct/$docId': typeof PrintAcctDocIdRoute
   '/print/intake/$jobId': typeof PrintIntakeJobIdRoute
   '/print/invoice/$jobId': typeof PrintInvoiceJobIdRoute
+  '/print/voucher/$voucherId': typeof PrintVoucherVoucherIdRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
@@ -198,6 +205,7 @@ export interface FileRoutesByTo {
   '/print/acct/$docId': typeof PrintAcctDocIdRoute
   '/print/intake/$jobId': typeof PrintIntakeJobIdRoute
   '/print/invoice/$jobId': typeof PrintInvoiceJobIdRoute
+  '/print/voucher/$voucherId': typeof PrintVoucherVoucherIdRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -224,6 +232,7 @@ export interface FileRoutesById {
   '/print/acct/$docId': typeof PrintAcctDocIdRoute
   '/print/intake/$jobId': typeof PrintIntakeJobIdRoute
   '/print/invoice/$jobId': typeof PrintInvoiceJobIdRoute
+  '/print/voucher/$voucherId': typeof PrintVoucherVoucherIdRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -251,6 +260,7 @@ export interface FileRouteTypes {
     | '/print/acct/$docId'
     | '/print/intake/$jobId'
     | '/print/invoice/$jobId'
+    | '/print/voucher/$voucherId'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
@@ -276,6 +286,7 @@ export interface FileRouteTypes {
     | '/print/acct/$docId'
     | '/print/intake/$jobId'
     | '/print/invoice/$jobId'
+    | '/print/voucher/$voucherId'
   id:
     | '__root__'
     | '/'
@@ -301,6 +312,7 @@ export interface FileRouteTypes {
     | '/print/acct/$docId'
     | '/print/intake/$jobId'
     | '/print/invoice/$jobId'
+    | '/print/voucher/$voucherId'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -327,6 +339,7 @@ export interface RootRouteChildren {
   PrintAcctDocIdRoute: typeof PrintAcctDocIdRoute
   PrintIntakeJobIdRoute: typeof PrintIntakeJobIdRoute
   PrintInvoiceJobIdRoute: typeof PrintInvoiceJobIdRoute
+  PrintVoucherVoucherIdRoute: typeof PrintVoucherVoucherIdRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -492,6 +505,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof PrintInvoiceJobIdRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/print/voucher/$voucherId': {
+      id: '/print/voucher/$voucherId'
+      path: '/print/voucher/$voucherId'
+      fullPath: '/print/voucher/$voucherId'
+      preLoaderRoute: typeof PrintVoucherVoucherIdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
   }
 }
 
@@ -519,6 +539,7 @@ const rootRouteChildren: RootRouteChildren = {
   PrintAcctDocIdRoute: PrintAcctDocIdRoute,
   PrintIntakeJobIdRoute: PrintIntakeJobIdRoute,
   PrintInvoiceJobIdRoute: PrintInvoiceJobIdRoute,
+  PrintVoucherVoucherIdRoute: PrintVoucherVoucherIdRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

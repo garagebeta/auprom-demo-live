@@ -66,7 +66,7 @@ export type AcctSettings = {
   promptpayId: string;
   whtDefaultRate: number;
   warrantyText: string;
-  docFormats: Record<DocType, DocFormat> & { yearStyle: "ce" | "be"; width: number };
+  docFormats: Record<DocType, DocFormat> & { payment_voucher?: DocFormat; yearStyle: "ce" | "be"; width: number };
   /** ใบลดหนี้อ้างใบกำกับภาษีอย่างย่อได้ (เจ้าของตั้งต่ออู่ ; ค่าเริ่มต้น false) */
   cnAllowAbbreviated?: boolean;
   garageName: string;
@@ -113,6 +113,11 @@ export type AcctDoc = {
   cancelledAt: string | null;
   cancelledByEmail: string;
   cancelReason: string;
+  /** ใบนี้ออกแทนใบเลขที่ … (ยกเลิกแล้วออกใหม่) / ใบนี้ถูกแทนด้วยใบเลขที่ … */
+  replacesDocId?: string | null;
+  replacesDocNo?: string;
+  replacedByDocId?: string | null;
+  replacedByDocNo?: string | null;
   receivable: boolean;
   /** ใบกำกับภาษีค่ามัดจำ (ออกตอนรับเงินมัดจำ) */
   depositTaxInvoice?: boolean;
@@ -205,7 +210,70 @@ export type Purchase = {
   voidReason: string;
   /** งวดที่ขอใช้ภาษีซื้อห่างจากเดือนของใบกำกับเกิน 6 เดือน (เตือน ไม่ห้าม) */
   lateClaim?: boolean;
+  /** ใบสำคัญจ่ายที่ผูกกับรายการนี้ (ยังไม่ยกเลิก) */
+  voucherId?: string | null;
+  voucherNo?: string | null;
 };
+
+// ── ใบสำคัญจ่าย (เงินที่อู่จ่ายออก) ──
+export type VoucherMethod = "cash" | "transfer" | "cheque";
+export type VoucherRole = "payer" | "payee" | "approver";
+export const VOUCHER_METHOD_LABEL: Record<VoucherMethod, string> = { cash: "เงินสด", transfer: "โอนเงิน", cheque: "เช็ค" };
+export const VOUCHER_ROLE_LABEL: Record<VoucherRole, string> = { payer: "ผู้จ่ายเงิน", payee: "ผู้รับเงิน", approver: "ผู้อนุมัติ" };
+export type VoucherLine = { name: string; amount: number };
+export type Voucher = {
+  voucherId: string;
+  docNo: string;
+  issueDate: string;
+  status: "issued" | "cancelled";
+  payer: PartySnap;
+  payee: { name: string; address: string; taxId: string };
+  lines: VoucherLine[];
+  total: number;
+  /** VAT ที่รวมอยู่ในยอดรวม (ถ้ามี) */
+  vat: number;
+  method: VoucherMethod;
+  reference: string;
+  whtRate: number;
+  /** ฐานหัก ณ ที่จ่าย = ยอดรวม − VAT */
+  whtBase: number;
+  whtAmount: number;
+  /** จ่ายสุทธิ = ยอดรวม − ภาษีหัก ณ ที่จ่าย */
+  netPaid: number;
+  note: string;
+  purchaseId: string | null;
+  purchaseInvoiceNo?: string | null;
+  purchaseSupplier?: string | null;
+  contentHash: string;
+  createdByEmail: string;
+  createdAt: string;
+  voidedAt: string | null;
+  voidedByEmail: string;
+  voidReason: string;
+  signedRoles: VoucherRole[];
+};
+export type VoucherSignature = {
+  signatureId: string;
+  signerRole: VoucherRole;
+  signerName: string;
+  imageData: string;
+  contentHash: string;
+  valid: boolean;
+  signedAt: string;
+  recordedByEmail: string;
+};
+export type VoucherDetail = Voucher & { signatures: VoucherSignature[] };
+
+/** ใบกำกับภาษีเต็มรูปใบสุดท้ายที่ใช้งานอยู่ของใบงานนี้ (ไม่นับใบกำกับภาษีค่ามัดจำ/ใบที่ยกเลิก) — ใช้ซ่อนปุ่ม/ห้ามออกใบที่สอง (เซิร์ฟเวอร์ตรวจซ้ำ) */
+export function activeFinalTaxInvoice(docs: AcctDoc[], jobRef: string, rootDocId?: string): AcctDoc | undefined {
+  return docs.find(
+    (d) =>
+      d.docType === "tax_invoice" &&
+      d.status === "issued" &&
+      !d.depositTaxInvoice &&
+      ((jobRef !== "" && d.jobRef === jobRef) || (rootDocId !== undefined && d.rootDocId === rootDocId)),
+  );
+}
 
 /** ชื่อเอกสารที่พิมพ์ (ใบกำกับภาษีเต็มรูปต้องมีคำว่า "ใบกำกับภาษี") */
 export function docTitle(doc: Pick<AcctDoc, "docType" | "combinedReceipt">): string {

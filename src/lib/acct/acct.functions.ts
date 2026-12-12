@@ -6,7 +6,7 @@ import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { authMiddleware } from "@/lib/auth/middleware";
 import type { AcctOp } from "@/lib/acct/acct-db.server";
-import type { AcctDoc, AcctDocDetail, AcctPayment, AcctSettings, Party, Purchase, Receivable, Signature } from "@/lib/acct/types";
+import type { AcctDoc, AcctDocDetail, AcctPayment, AcctSettings, Party, Purchase, Receivable, Signature, Voucher, VoucherDetail, VoucherSignature } from "@/lib/acct/types";
 
 type AuthContext = { userId: string; bearerToken?: string };
 
@@ -56,6 +56,12 @@ export const acctCancelFn = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
   .validator((d: unknown) => z.object({ docId: uuid, reason }).parse(d))
   .handler(async ({ context, data }) => run<AcctDoc>(context, "cancel", data.docId, data.reason));
+
+/** ใบกำกับภาษีเต็มรูป: ยกเลิก (เก็บใบเดิม + เหตุผล) แล้วออกใบใหม่ในธุรกรรมเดียว ; doc ไม่ใส่ = เนื้อหาเดิม */
+export const acctVoidReissueFn = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((d: unknown) => z.object({ docId: uuid, reason, doc: obj(200_000).optional() }).parse(d))
+  .handler(async ({ context, data }) => run<AcctDoc>(context, "voidReissue", data));
 
 export const acctDocumentsFn = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
@@ -128,3 +134,38 @@ export const acctSignaturesFn = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
   .validator((d: unknown) => z.object({ targetKind: z.enum(["document", "job_intake", "job_handover"]), targetId: z.string().min(1).max(200) }).parse(d))
   .handler(async ({ context, data }) => run<Signature[]>(context, "signatures", data.targetKind, data.targetId));
+
+// ── ใบสำคัญจ่าย ──
+export const acctIssueVoucherFn = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((d: unknown) => obj(100_000).parse(d))
+  .handler(async ({ context, data }) => run<Voucher>(context, "issueVoucher", data));
+
+export const acctVoidVoucherFn = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((d: unknown) => z.object({ voucherId: uuid, reason }).parse(d))
+  .handler(async ({ context, data }) => run<Voucher>(context, "voidVoucher", data.voucherId, data.reason));
+
+export const acctVouchersFn = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((d: unknown) => z.object({ period: period.optional() }).parse(d ?? {}))
+  .handler(async ({ context, data }) => run<Voucher[]>(context, "vouchers", data.period));
+
+export const acctVoucherFn = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((d: unknown) => z.object({ voucherId: uuid }).parse(d))
+  .handler(async ({ context, data }) => run<VoucherDetail>(context, "voucher", data.voucherId));
+
+export const acctSignVoucherFn = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((d: unknown) =>
+    z
+      .object({
+        voucherId: uuid,
+        signerRole: z.enum(["payer", "payee", "approver"]),
+        signerName: z.string().trim().min(1).max(200),
+        imageData: z.string().startsWith("data:image/png;base64,").max(400_000),
+      })
+      .parse(d),
+  )
+  .handler(async ({ context, data }) => run<VoucherSignature>(context, "signVoucher", data));

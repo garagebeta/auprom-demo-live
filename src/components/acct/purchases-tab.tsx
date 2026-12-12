@@ -12,7 +12,7 @@ import { isLateClaim, isLateEntry } from "@/lib/acct/reports";
 import { round2 } from "@/lib/acct/vat";
 import { todayIso } from "@/lib/format";
 
-export function PurchasesTab({ ctx }: { ctx: AcctCtx }) {
+export function PurchasesTab({ ctx, onVoucher }: { ctx: AcctCtx; onVoucher?: (purchaseId: string) => void }) {
   const [period, setPeriod] = useState(monthNow());
   const [rows, setRows] = useState<Purchase[]>([]);
   const [f, setF] = useState({ supplierName: "", supplierTaxId: "", supplierBranch: "สำนักงานใหญ่", invoiceNo: "", invoiceDate: todayIso(), claimPeriod: "", description: "", base: "", vat: "" });
@@ -84,7 +84,11 @@ export function PurchasesTab({ ctx }: { ctx: AcctCtx }) {
               <tr key={p.purchaseId} className={p.voidedAt ? "border-t border-border text-muted line-through" : "border-t border-border"}>
                 <td>{p.invoiceDate}</td><td>{p.invoiceNo}{isLateClaim(p) ? <span className="ml-1 text-danger" data-testid="pur-late-flag">⚠ เกิน 6 เดือน</span> : null}</td><td>{p.supplierName}</td><td>{p.supplierTaxId}</td>
                 <td className="text-right">{money(p.base)}</td><td className="text-right">{money(p.vat)}</td><td className="text-right">{money(p.total)}</td>
-                <td>{ctx.settings.canIssue && !p.voidedAt ? <Button type="button" size="sm" variant="ghost" className="text-danger" onClick={() => void voidRow(p)}>ยกเลิก</Button> : null}</td>
+                <td className="whitespace-nowrap">
+                  {p.voucherNo ? <span className="mr-1 text-xs text-muted" data-testid="pur-voucher-no">ใบสำคัญจ่าย {p.voucherNo}</span> : null}
+                  {ctx.settings.canIssue && !p.voidedAt && !p.voucherNo && onVoucher ? <Button type="button" size="sm" variant="ghost" onClick={() => onVoucher(p.purchaseId)} data-testid="pur-voucher">ออกใบสำคัญจ่าย</Button> : null}
+                  {ctx.settings.canIssue && !p.voidedAt ? <Button type="button" size="sm" variant="ghost" className="text-danger" onClick={() => void voidRow(p)}>ยกเลิก</Button> : null}
+                </td>
               </tr>
             ))}
           </tbody>

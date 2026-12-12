@@ -16,9 +16,13 @@ export function SettingsTab({ ctx }: { ctx: AcctCtx }) {
   const ro = !ctx.settings.canEdit;
   const taxBad = s.taxId.trim() !== "" && !isValidTaxId(s.taxId);
   const ppBad = s.promptpayId.trim() !== "" && !normalizePromptPayId(s.promptpayId);
-  const fmt = (t: (typeof DOC_TYPES)[number], patch: Partial<DocFormat>) => setS({ ...s, docFormats: { ...s.docFormats, [t]: { ...s.docFormats[t], ...patch } } });
-  const sample = (t: (typeof DOC_TYPES)[number]) => {
-    const f = s.docFormats[t];
+  type FmtKey = (typeof DOC_TYPES)[number] | "payment_voucher";
+  const FMT_KEYS: FmtKey[] = [...DOC_TYPES, "payment_voucher"];
+  const fmtLabel = (t: FmtKey) => (t === "payment_voucher" ? "ใบสำคัญจ่าย" : DOC_TYPE_LABEL[t]);
+  const fmtOf = (t: FmtKey): DocFormat => s.docFormats[t] ?? { prefix: "PV", period: "month" };
+  const fmt = (t: FmtKey, patch: Partial<DocFormat>) => setS({ ...s, docFormats: { ...s.docFormats, [t]: { ...fmtOf(t), ...patch } } });
+  const sample = (t: FmtKey) => {
+    const f = fmtOf(t);
     const now = new Date();
     const y = s.docFormats.yearStyle === "be" ? now.getFullYear() + 543 : now.getFullYear();
     const key = f.period === "month" ? `${String(y).slice(2)}${String(now.getMonth() + 1).padStart(2, "0")}` : f.period === "year" ? String(y) : "";
@@ -91,11 +95,11 @@ export function SettingsTab({ ctx }: { ctx: AcctCtx }) {
             </Field>
             <Field label="จำนวนหลักเลขรัน"><Input value={String(s.docFormats.width)} inputMode="numeric" onChange={(e) => setS({ ...s, docFormats: { ...s.docFormats, width: Number(e.target.value) || 4 } })} /></Field>
           </div>
-          {DOC_TYPES.map((t) => (
+          {FMT_KEYS.map((t) => (
             <div key={t} className="grid grid-cols-[10rem_6rem_10rem_1fr] items-center gap-2 text-sm">
-              <span>{DOC_TYPE_LABEL[t]}</span>
-              <Input value={s.docFormats[t].prefix} onChange={(e) => fmt(t, { prefix: e.target.value.toUpperCase() })} />
-              <NativeSelect value={s.docFormats[t].period} onChange={(e) => fmt(t, { period: e.target.value as DocFormat["period"] })}>
+              <span>{fmtLabel(t)}</span>
+              <Input value={fmtOf(t).prefix} onChange={(e) => fmt(t, { prefix: e.target.value.toUpperCase() })} />
+              <NativeSelect value={fmtOf(t).period} onChange={(e) => fmt(t, { period: e.target.value as DocFormat["period"] })}>
                 <option value="month">เริ่มใหม่ทุกเดือน</option><option value="year">เริ่มใหม่ทุกปี</option><option value="none">รันต่อเนื่อง</option>
               </NativeSelect>
               <span className="font-mono text-muted">{sample(t)}</span>
@@ -103,7 +107,7 @@ export function SettingsTab({ ctx }: { ctx: AcctCtx }) {
           ))}
           <div className="rounded-md bg-surface-2 p-3 text-sm" data-testid="set-number-preview">
             <b>ตัวอย่างเลขถัดไป (เลขรัน 0001):</b>{" "}
-            {DOC_TYPES.map((t) => `${DOC_TYPE_LABEL[t]} ${sample(t)}`).join(" · ")}
+            {FMT_KEYS.map((t) => `${fmtLabel(t)} ${sample(t)}`).join(" · ")}
           </div>
           <p className="text-xs text-muted">เปลี่ยนรูปแบบได้ แต่เอกสารที่ออกแล้วใช้เลขเดิม · เลขรันแยกต่ออู่/ประเภท/งวด ไม่ข้ามไม่ซ้ำ</p>
           <p className="text-xs text-muted">

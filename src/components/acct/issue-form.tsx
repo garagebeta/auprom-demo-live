@@ -8,9 +8,9 @@ import { Input, NativeSelect } from "@/components/ui/input";
 import { Field } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import type { AcctCtx } from "@/components/acct/ctx";
-import { acctDocumentFn, acctIssueFn, acctPaymentsFn } from "@/lib/acct/acct.functions";
+import { acctDocumentFn, acctDocumentsFn, acctIssueFn, acctPaymentsFn, acctVoidReissueFn } from "@/lib/acct/acct.functions";
 import { errText, jobBillTargets, money } from "@/lib/acct/client";
-import { DOC_TYPE_LABEL, DOC_TYPES, isValidTaxId, LINE_KIND_LABEL, PARTY_KIND_LABEL, TAX_DOC_TYPES, type AcctDocDetail, type AcctPayment, type DocLine, type DocType, type LineKind, type PartyKind } from "@/lib/acct/types";
+import { activeFinalTaxInvoice, DOC_TYPE_LABEL, DOC_TYPES, isValidTaxId, LINE_KIND_LABEL, PARTY_KIND_LABEL, TAX_DOC_TYPES, type AcctDoc, type AcctDocDetail, type AcctPayment, type DocLine, type DocType, type LineKind, type PartyKind } from "@/lib/acct/types";
 import { computeTotals } from "@/lib/acct/vat";
 import { useGarage } from "@/lib/store";
 
@@ -20,7 +20,7 @@ const emptyRow = (kind: LineKind = "labor"): Row => ({ kind, name: "", qty: "1",
 type Buyer = { kind: PartyKind; name: string; taxId: string; branchKind: "hq" | "branch"; branchNo: string; address: string; phone: string };
 const emptyBuyer: Buyer = { kind: "person", name: "", taxId: "", branchKind: "hq", branchNo: "", address: "", phone: "" };
 
-export function IssueForm({ ctx, jobId, initialType, refDocId, depositId }: { ctx: AcctCtx; jobId?: string; initialType?: DocType; refDocId?: string; depositId?: string }) {
+export function IssueForm({ ctx, jobId, initialType, refDocId, depositId, replaceDocId }: { ctx: AcctCtx; jobId?: string; initialType?: DocType; refDocId?: string; depositId?: string; replaceDocId?: string }) {
   const navigate = useNavigate();
   const jobs = useGarage((s) => s.jobs);
   const customers = useGarage((s) => s.customers);
@@ -42,6 +42,11 @@ export function IssueForm({ ctx, jobId, initialType, refDocId, depositId }: { ct
   const [note, setNote] = useState("");
   const [checked, setChecked] = useState<Record<string, boolean>>({});
   const [busy, setBusy] = useState(false);
+  // ยกเลิกแล้วออกใบกำกับภาษีเต็มรูปใบใหม่ (ใบเดิมเก็บไว้ ทำเครื่องหมายยกเลิก)
+  const [replaceDoc, setReplaceDoc] = useState<AcctDocDetail | null>(null);
+  const [voidReason, setVoidReason] = useState("");
+  // ใบกำกับภาษีเต็มรูปที่ใช้งานอยู่แล้ว (ของใบงาน/ใบแจ้งหนี้เดียวกัน) → ห้ามออกใบที่สอง
+  const [finalDocs, setFinalDocs] = useState<AcctDoc[]>([]);
 
   const [deposit, setDeposit] = useState<AcctPayment | null>(null);
   const [depositErr, setDepositErr] = useState("");
@@ -64,6 +69,32 @@ export function IssueForm({ ctx, jobId, initialType, refDocId, depositId }: { ct
   const party = parties.find((p) => p.partyId === partyId);
   const isNote = docType === "credit_note" || docType === "debit_note";
 
+  // ยกเลิกแล้วออกใบใหม่: เติมจากใบเดิม (แก้ได้ก่อนออก)
+  useEffect(() => {
+    if (!replaceDocId) return;
+    acctDocumentFn({ data: { docId: replaceDocId } })
+      .then((d) => {
+        if (d.docType !== "tax_invoice" || d.status !== "issued" || d.depositTaxInvoice) return toast.error("ยกเลิกแล้วออกใบใหม่ได้เฉพาะใบกำกับภาษีเต็มรูปที่ยังใช้งานอยู่");
+        setReplaceDoc(d);
+        setDocType("tax_invoice");
+        if (d.jobRef) setJob(d.jobRef);
+        if (d.partyId) setPartyId(d.partyId);
+        else setBuyer({ kind: d.partyKind, name: d.buyer.name, taxId: d.buyer.taxId, branchKind: d.buyer.branchKind, branchNo: d.buyer.branchNo, address: d.buyer.address, phone: d.buyer.phone });
+        setRows(d.lines.map(toRow));
+        setDiscount(d.discount ? String(d.discount) : "");
+        setCombined(d.combinedReceipt);
+        setWarranty(d.warranty);
+        setNote(d.note);
+      })
+      .catch((e) => toast.error(errText(e)));
+  }, [replaceDocId]);
+
+  // ใบกำกับภาษีเต็มรูปที่ใช้งานอยู่ของใบงานเดียวกัน
+  useEffect(() => {
+    if (!job || replaceDocId || docType !== "tax_invoice") return setFinalDocs([]);
+    acctDocumentsFn({ data: { jobRef: job } }).then(setFinalDocs).catch(() => setFinalDocs([]));
+  }, [job, docType, replaceDocId]);
+
   // เอกสารอ้างอิง: ใช้ผู้ซื้อ/ใบงาน/รายการเดิม
   useEffect(() => {
     if (!refDocId) return;
@@ -80,11 +111,11 @@ export function IssueForm({ ctx, jobId, initialType, refDocId, depositId }: { ct
 
   // ใบงาน → ผู้รับเอกสาร → รายการ ค่าแรง/ค่าอะไหล่
   useEffect(() => {
-    if (refDocId || !targets.length) return;
+    if (refDocId || replaceDocId || !targets.length) return;
     setTarget((t) => (targets.some((x) => x.value === t) ? t : targets[0].value));
-  }, [targets, refDocId]);
+  }, [targets, refDocId, replaceDocId]);
   useEffect(() => {
-    if (refDocId) return;
+    if (refDocId || replaceDocId) return;
     const t = targets.find((x) => x.value === target);
     if (!t || !jobObj) return;
     setRows(t.lines.length ? t.lines.map(toRow) : [emptyRow("labor")]);
@@ -98,7 +129,7 @@ export function IssueForm({ ctx, jobId, initialType, refDocId, depositId }: { ct
       setPartyId(linked?.partyId ?? "");
       if (!linked) setBuyer({ ...emptyBuyer, name: cust?.name ?? "", address: cust?.address ?? "", phone: cust?.phone ?? "", taxId: cust?.taxId ?? "" });
     }
-  }, [target, targets, jobObj, parties, customers, refDocId]);
+  }, [target, targets, jobObj, parties, customers, refDocId, replaceDocId]);
 
   const lines: DocLine[] = depositId
     ? deposit
@@ -111,12 +142,43 @@ export function IssueForm({ ctx, jobId, initialType, refDocId, depositId }: { ct
   const useRefBuyer = Boolean(refDoc) && !partyId;
   const buyerTaxBad = !party && !useRefBuyer && buyer.taxId.trim() !== "" && !isValidTaxId(buyer.taxId);
 
+  // ใบกำกับภาษีเต็มรูปที่ใช้งานอยู่แล้ว (ใบงานเดียวกัน หรือใบแจ้งหนี้/ใบกำกับที่อ้างอยู่) → ออกใบที่สองไม่ได้
+  const existingFinal =
+    docType === "tax_invoice" && !depositId && !replaceDocId
+      ? (activeFinalTaxInvoice(finalDocs, job) ?? refDoc?.related.find((x) => x.docType === "tax_invoice" && x.status === "issued"))
+      : undefined;
+
   async function submit() {
+    if (existingFinal) return toast.error(`ใบงานนี้มีใบกำกับภาษีเต็มรูป ${existingFinal.docNo} ที่ใช้งานอยู่แล้ว`);
+    if (replaceDocId && !replaceDoc) return toast.error("กำลังโหลดใบเดิม");
+    if (replaceDocId && !voidReason.trim()) return toast.error("ใส่เหตุผลที่ยกเลิกใบเดิม");
     if (docType === "credit_note" && refDoc?.docType === "tax_invoice_abb" && !settings.cnAllowAbbreviated) return toast.error("ออกใบลดหนี้อ้างอิงใบกำกับภาษีอย่างย่อไม่ได้");
     if (!deposit && !lines.length) return toast.error("ใส่รายการอย่างน้อย 1 รายการ");
     if (buyerTaxBad) return toast.error("เลขประจำตัวผู้เสียภาษีผู้ซื้อไม่ถูกต้อง");
     setBusy(true);
     try {
+      if (replaceDocId) {
+        const doc = await acctVoidReissueFn({
+          data: {
+            docId: replaceDocId,
+            reason: voidReason.trim(),
+            doc: {
+              partyId: partyId || undefined,
+              ...(party ? {} : { buyer }),
+              lines,
+              discount: Number(discount) || 0,
+              dueDate: dueDate || undefined,
+              combinedReceipt: combined,
+              warranty,
+              note,
+              ...(mileage.trim() ? { vehicle: { mileage: mileage.trim() } } : {}),
+            },
+          },
+        });
+        toast.success(`ยกเลิก ${replaceDoc?.docNo} แล้ว ออก ${doc.docNo} แทน`);
+        void navigate({ to: "/print/acct/$docId", params: { docId: doc.docId } });
+        return;
+      }
       const doc = await acctIssueFn({
         data: {
           docType,
@@ -150,6 +212,25 @@ export function IssueForm({ ctx, jobId, initialType, refDocId, depositId }: { ct
 
   return (
     <div className="grid gap-3" data-testid="issue-form">
+      {replaceDocId ? (
+        <Card className="grid gap-2 p-3 text-sm" data-testid="replace-banner">
+          {replaceDoc ? (
+            <>
+              <p>
+                <b>ยกเลิกแล้วออกใบใหม่</b> — ใบเดิม <b>{replaceDoc.docNo}</b> จะถูกเก็บไว้และทำเครื่องหมายยกเลิก (พร้อมเหตุผล ไม่ลบ) · ใบใหม่ได้เลขใหม่ และระบุ “ออกแทนใบเลขที่ {replaceDoc.docNo}” ·
+                เงินมัดจำ/รับชำระที่ผูกกับใบเดิมย้ายมาที่ใบใหม่ (ตัดมัดจำครั้งเดียวที่ใบที่ใช้งานอยู่) · ใบเดิมไม่นับในรายงานภาษีขาย/ภ.พ.30 · แก้รายการ/ผู้ซื้อด้านล่างได้ก่อนออก
+              </p>
+              <Field label="เหตุผลที่ยกเลิกใบเดิม (จำเป็น)"><Input value={voidReason} onChange={(e) => setVoidReason(e.target.value)} data-testid="replace-reason" /></Field>
+            </>
+          ) : "กำลังโหลดใบเดิม…"}
+        </Card>
+      ) : null}
+      {existingFinal ? (
+        <Card className="p-3 text-sm text-danger" data-testid="final-block">
+          ใบงานนี้มีใบกำกับภาษีเต็มรูป <b>{existingFinal.docNo}</b> ที่ใช้งานอยู่แล้ว — ออกใบที่สองไม่ได้ (กันตัดมัดจำ/VAT ซ้ำ) ·
+          ถ้าต้องแก้ไข ให้กด “ยกเลิกแล้วออกใบใหม่” ที่ใบเดิมในแท็บเอกสาร หรือออกใบลดหนี้/ใบเพิ่มหนี้
+        </Card>
+      ) : null}
       {depositId ? (
         <Card className="p-3 text-sm" data-testid="deposit-tax-banner">
           {depositErr ? <span className="text-danger">{depositErr}</span> : deposit ? (
@@ -159,12 +240,12 @@ export function IssueForm({ ctx, jobId, initialType, refDocId, depositId }: { ct
       ) : null}
       <Card className="grid gap-3 p-4 md:grid-cols-3">
         <Field label="ประเภทเอกสาร">
-          <NativeSelect value={docType} onChange={(e) => setDocType(e.target.value as DocType)} data-testid="issue-type">
+          <NativeSelect value={docType} onChange={(e) => setDocType(e.target.value as DocType)} disabled={Boolean(replaceDocId)} data-testid="issue-type">
             {allowed.map((t) => <option key={t} value={t}>{DOC_TYPE_LABEL[t]}</option>)}
           </NativeSelect>
         </Field>
         <Field label="จากใบงาน" hint={refDoc ? `อ้างอิง ${refDoc.docNo}` : "เลือกใบงานเพื่อดึงรายการค่าแรง/ค่าอะไหล่ และข้อมูลรถ"}>
-          <NativeSelect value={job} onChange={(e) => setJob(e.target.value)} disabled={Boolean(refDoc?.jobRef)} data-testid="issue-job">
+          <NativeSelect value={job} onChange={(e) => setJob(e.target.value)} disabled={Boolean(refDoc?.jobRef) || Boolean(replaceDocId)} data-testid="issue-job">
             <option value="">— ไม่อ้างใบงาน —</option>
             {recentJobs.map((j) => <option key={j.id} value={j.id}>{j.jobNumber || j.id.slice(0, 6)} · {j.plate} · {j.brand} {j.model}</option>)}
           </NativeSelect>
@@ -266,7 +347,7 @@ export function IssueForm({ ctx, jobId, initialType, refDocId, depositId }: { ct
         <span>ค่าอะไหล่ {money(totals.sumParts)}</span>
         {settings.vatRegistered ? <span>ก่อน VAT {money(totals.base)} · VAT {money(totals.vat)}</span> : null}
         <b>รวม {money(totals.total)} บาท</b>
-        <Button type="button" className="ml-auto" disabled={busy} onClick={() => void submit()} data-testid="issue-submit">ออก{DOC_TYPE_LABEL[docType]}</Button>
+        <Button type="button" className="ml-auto" disabled={busy || Boolean(existingFinal)} onClick={() => void submit()} data-testid="issue-submit">{replaceDocId ? "ยกเลิกใบเดิมแล้วออกใบกำกับภาษีใบใหม่" : `ออก${DOC_TYPE_LABEL[docType]}`}</Button>
       </Card>
       <p className="text-xs text-muted">ออกแล้วแก้ไม่ได้ · เลขที่เอกสารรันต่อเนื่องอัตโนมัติ · วันที่เอกสาร = วันนี้ (เวลาไทย)</p>
     </div>
