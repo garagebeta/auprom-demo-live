@@ -257,6 +257,16 @@ echo "== 15) ข้อกำหนดเจ้าของ 12 ธ.ค. 2026: ใ
 AB2="$(asv $ADV $GA "select $S.app_acct_issue('{\"docType\":\"tax_invoice_abb\",\"lines\":$L1}') ->> 'docId'")"
 expect_fail "ใบลดหนี้อ้างอิงใบกำกับภาษีอย่างย่อถูกปฏิเสธ" "$(as_sql $ADV $GA "select $S.app_acct_issue('{\"docType\":\"credit_note\",\"refDocId\":\"$AB2\",\"reason\":\"คืนของ\",\"lines\":[{\"kind\":\"part\",\"name\":\"คืน\",\"qty\":1,\"unitPrice\":10}]}')")" "อย่างย่อ"
 expect_ok "ใบเพิ่มหนี้อ้างอิงใบกำกับภาษีอย่างย่อยังทำได้ (ไม่ได้ห้าม)" "$(as_sql $ADV $GA "select $S.app_acct_issue('{\"docType\":\"debit_note\",\"refDocId\":\"$AB2\",\"reason\":\"เพิ่ม\",\"buyer\":{\"name\":\"ลูกค้า\",\"address\":\"1 ถนน\"},\"lines\":[{\"kind\":\"part\",\"name\":\"เพิ่ม\",\"qty\":1,\"unitPrice\":10}]}')")"
+# เจ้าของ 12 ธ.ค. 10:45: ช่องเลือก "ใบลดหนี้อ้างใบกำกับภาษีอย่างย่อ" ต่ออู่ ค่าเริ่มต้นปิด
+expect_str "ค่าเริ่มต้นของช่องใบลดหนี้อ้างอย่างย่อ = ปิด" "$(asv $OA $GA "select $S.app_acct_settings() ->> 'cnAllowAbbreviated'")" "false"
+expect_fail "ที่ปรึกษาเปิดช่องนี้ไม่ได้ (ตั้งค่าเฉพาะเจ้าของ)" "$(as_sql $ADV $GA "select $S.app_acct_set_settings('$SET_VAT'::jsonb || '{\"cnAllowAbbreviated\":true}')")" "เฉพาะเจ้าของ"
+expect_str "เจ้าของเปิดช่องใบลดหนี้อ้างอย่างย่อ" "$(asv $OA $GA "select $S.app_acct_set_settings('$SET_VAT'::jsonb || '{\"cnAllowAbbreviated\":true}') ->> 'cnAllowAbbreviated'")" "true"
+expect_str "บันทึกตั้งค่าโดยไม่ส่งคีย์นี้ = คงค่าเดิม (เปิดอยู่)" "$(asv $OA $GA "select $S.app_acct_set_settings('$SET_VAT') ->> 'cnAllowAbbreviated'")" "true"
+CNA="$(asv $ADV $GA "select $S.app_acct_issue('{\"docType\":\"credit_note\",\"refDocId\":\"$AB2\",\"reason\":\"คืนของ\",\"buyer\":{\"name\":\"ลูกค้า\",\"address\":\"1 ถนน\"},\"lines\":[{\"kind\":\"part\",\"name\":\"คืน\",\"qty\":1,\"unitPrice\":10}]}')")"
+expect_str "เปิดแล้ว: ออกใบลดหนี้อ้างใบกำกับภาษีอย่างย่อได้" "$(q -tA -v d="$CNA" <<<"select (:'d'::jsonb->>'docType') || ',' || (:'d'::jsonb->'refDoc'->>'docType')")" "credit_note,tax_invoice_abb"
+expect_str "เจ้าของปิดช่องกลับ" "$(asv $OA $GA "select $S.app_acct_set_settings('$SET_VAT'::jsonb || '{\"cnAllowAbbreviated\":false}') ->> 'cnAllowAbbreviated'")" "false"
+expect_fail "ปิดแล้ว: ใบลดหนี้อ้างอย่างย่อถูกปฏิเสธอีกครั้ง" "$(as_sql $ADV $GA "select $S.app_acct_issue('{\"docType\":\"credit_note\",\"refDocId\":\"$AB2\",\"reason\":\"คืนของ\",\"buyer\":{\"name\":\"ลูกค้า\",\"address\":\"1 ถนน\"},\"lines\":[{\"kind\":\"part\",\"name\":\"คืน\",\"qty\":1,\"unitPrice\":10}]}')")" "อย่างย่อ"
+expect_str "อู่ B ไม่ได้รับผลจากการตั้งค่าของอู่ A (ยังปิด)" "$(asv $OB $GB "select $S.app_acct_settings() ->> 'cnAllowAbbreviated'")" "false"
 # ปีในเลขเอกสาร: สลับ ค.ศ. ↔ พ.ศ. กลางเดือน
 RC_BEFORE="$(val "select last_number from $S.acct_counters where garage_id='$GA' and doc_type='receipt' and period_key='2612'")"
 q -c "$(as_sql $OA $GA "select $S.app_acct_set_settings('$SET_VAT'::jsonb || '{\"docFormats\":{\"yearStyle\":\"be\"}}')")" >/dev/null

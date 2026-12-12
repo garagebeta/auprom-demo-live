@@ -67,6 +67,8 @@ export type AcctSettings = {
   whtDefaultRate: number;
   warrantyText: string;
   docFormats: Record<DocType, DocFormat> & { yearStyle: "ce" | "be"; width: number };
+  /** ใบลดหนี้อ้างใบกำกับภาษีอย่างย่อได้ (เจ้าของตั้งต่ออู่ ; ค่าเริ่มต้น false) */
+  cnAllowAbbreviated?: boolean;
   garageName: string;
   configured: boolean;
   canEdit: boolean;

@@ -11,15 +11,15 @@ import { errText, money, monthNow } from "@/lib/acct/client";
 import { DOC_TYPE_LABEL, DOC_TYPES, PAY_STATUS_LABEL, TAX_DOC_TYPES, type AcctDoc, type DocType } from "@/lib/acct/types";
 
 /** เอกสารต่อไปที่ออกจากเอกสารนี้ได้ */
-function nextTypes(doc: AcctDoc, vat: boolean): DocType[] {
+function nextTypes(doc: AcctDoc, vat: boolean, cnAbb: boolean): DocType[] {
   if (doc.status !== "issued") return [];
   const t = doc.docType;
   const out: DocType[] = [];
   if (t === "quotation") out.push("invoice", "receipt", "tax_invoice", "tax_invoice_abb");
   if (t === "invoice") out.push("receipt", "tax_invoice", "tax_invoice_abb");
   if (t === "tax_invoice") out.push("receipt", "credit_note", "debit_note");
-  // ใบกำกับภาษีอย่างย่อ: ไม่มีใบลดหนี้ (เจ้าของกำหนด 12 ธ.ค. 2026)
-  if (t === "tax_invoice_abb") out.push("receipt", "debit_note");
+  // ใบกำกับภาษีอย่างย่อ: มีใบลดหนี้เฉพาะเมื่อเจ้าของเปิดในการตั้งค่าภาษี (ค่าเริ่มต้น = ไม่มี)
+  if (t === "tax_invoice_abb") out.push("receipt", ...(cnAbb ? (["credit_note"] as DocType[]) : []), "debit_note");
   return out.filter((x) => vat || !TAX_DOC_TYPES.includes(x));
 }
 
@@ -86,7 +86,7 @@ export function DocsTab({ ctx, onNew }: { ctx: AcctCtx; onNew: (type?: DocType, 
                 <td className="p-2">
                   <div className="flex flex-wrap justify-end gap-1">
                     {ctx.settings.canIssue
-                      ? nextTypes(d, ctx.settings.vatRegistered).map((t) => (
+                      ? nextTypes(d, ctx.settings.vatRegistered, Boolean(ctx.settings.cnAllowAbbreviated)).map((t) => (
                           <Button key={t} type="button" size="sm" variant="ghost" onClick={() => onNew(t, d.docId)} data-testid={`next-${t}`}>
                             → {DOC_TYPE_LABEL[t]}
                           </Button>

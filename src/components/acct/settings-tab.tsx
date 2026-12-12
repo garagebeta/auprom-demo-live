@@ -72,6 +72,13 @@ export function SettingsTab({ ctx }: { ctx: AcctCtx }) {
           <Field label="พร้อมเพย์ (เบอร์มือถือ / เลขผู้เสียภาษี / e-Wallet)" hint={ppBad ? <span className="text-danger">รูปแบบไม่ถูกต้อง</span> : "ใช้สร้าง QR บนใบแจ้งหนี้"}>
             <Input value={s.promptpayId} onChange={(e) => setS({ ...s, promptpayId: e.target.value })} data-testid="set-pp" />
           </Field>
+          <div className="md:col-span-3 grid gap-1">
+            <label className="flex items-center gap-2 text-sm">
+              <input type="checkbox" checked={Boolean(s.cnAllowAbbreviated)} onChange={(e) => setS({ ...s, cnAllowAbbreviated: e.target.checked })} data-testid="set-cn-abb" />
+              ใบลดหนี้อ้างใบกำกับภาษีอย่างย่อได้
+            </label>
+            <p className="text-xs text-muted">ค่าเริ่มต้น: ปิด (ออกใบลดหนี้อ้างใบกำกับภาษีอย่างย่อไม่ได้) · เปิดเมื่ออู่ต้องการออกใบลดหนี้จากใบกำกับภาษีอย่างย่อ · ใบเพิ่มหนี้ไม่เกี่ยวกับค่านี้</p>
+          </div>
           <Field label="ข้อความรับประกัน (พิมพ์บนใบเสร็จงานซ่อม)"><Input value={s.warrantyText} onChange={(e) => setS({ ...s, warrantyText: e.target.value })} data-testid="set-warranty" /></Field>
         </Card>
         <Card className="grid gap-3 p-4">

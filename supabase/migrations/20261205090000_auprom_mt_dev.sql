@@ -792,6 +792,8 @@ create table if not exists auprom_mt_dev.acct_settings (
   updated_at         timestamptz not null default now(),
   version            integer not null default 1
 );
+-- ใบลดหนี้อ้างใบกำกับภาษีอย่างย่อได้หรือไม่ (เจ้าของเลือกต่ออู่ ; ค่าเริ่มต้น = ไม่ได้) — เพิ่มคอลัมน์อย่างเดียว
+alter table auprom_mt_dev.acct_settings add column if not exists cn_allow_abbreviated boolean not null default false;
 
 -- ข้อมูลภาษีของลูกค้า (บุคคล / นิติบุคคล / บริษัทประกัน) ; ref = รหัสลูกค้าในแอป (ว่างได้ เช่น บริษัทประกัน)
 create table if not exists auprom_mt_dev.acct_parties (
@@ -2621,7 +2623,7 @@ language sql stable security definer set search_path = pg_catalog, auprom_mt_dev
     'vatRegistered', coalesce(s.vat_registered, false), 'vatRate', coalesce(s.vat_rate, 7),
     'pricesIncludeVat', coalesce(s.prices_include_vat, false), 'promptpayId', coalesce(s.promptpay_id, ''),
     'whtDefaultRate', coalesce(s.wht_default_rate, 3), 'warrantyText', coalesce(s.warranty_text, ''),
-    'docFormats', auprom_mt_dev._acct_formats(s.doc_formats),
+    'docFormats', auprom_mt_dev._acct_formats(s.doc_formats), 'cnAllowAbbreviated', coalesce(s.cn_allow_abbreviated, false),
     'garageName', ga.name, 'garageAddress', ga.address, 'garagePhone', ga.phone, 'configured', s.garage_id is not null)
   from auprom_mt_dev.garages ga left join auprom_mt_dev.acct_settings s on s.garage_id = ga.garage_id
   where ga.garage_id = g
@@ -2754,14 +2756,16 @@ begin
   end if;
   if pp <> '' and pp !~ '^([0-9]{10}|[0-9]{13}|[0-9]{15})$' then raise exception 'พร้อมเพย์ต้องเป็นเบอร์มือถือ 10 หลัก เลขผู้เสียภาษี/บัตรประชาชน 13 หลัก หรือ e-Wallet 15 หลัก'; end if;
   insert into auprom_mt_dev.acct_settings as s (garage_id, legal_name, branch_kind, branch_no, tax_id, address, phone, vat_registered, vat_rate,
-         prices_include_vat, promptpay_id, wht_default_rate, warranty_text, doc_formats)
+         prices_include_vat, promptpay_id, wht_default_rate, warranty_text, doc_formats, cn_allow_abbreviated)
   values (g, btrim(coalesce(p->>'legalName', '')), bk, bn, tax, btrim(coalesce(p->>'address', '')), btrim(coalesce(p->>'phone', '')), vreg, rate,
           coalesce((p->>'pricesIncludeVat')::boolean, false), pp, coalesce(nullif(p->>'whtDefaultRate', '')::numeric, 3),
-          left(coalesce(p->>'warrantyText', ''), 500), auprom_mt_dev._acct_formats(p->'docFormats'))
+          left(coalesce(p->>'warrantyText', ''), 500), auprom_mt_dev._acct_formats(p->'docFormats'), coalesce((p->>'cnAllowAbbreviated')::boolean, false))
   on conflict (garage_id) do update set legal_name = excluded.legal_name, branch_kind = excluded.branch_kind, branch_no = excluded.branch_no,
     tax_id = excluded.tax_id, address = excluded.address, phone = excluded.phone, vat_registered = excluded.vat_registered,
     vat_rate = excluded.vat_rate, prices_include_vat = excluded.prices_include_vat, promptpay_id = excluded.promptpay_id,
-    wht_default_rate = excluded.wht_default_rate, warranty_text = excluded.warranty_text, doc_formats = excluded.doc_formats;
+    wht_default_rate = excluded.wht_default_rate, warranty_text = excluded.warranty_text, doc_formats = excluded.doc_formats,
+    -- ไม่ส่งคีย์มา (หน้าจอรุ่นเก่า) = คงค่าเดิม
+    cn_allow_abbreviated = case when p ? 'cnAllowAbbreviated' then excluded.cn_allow_abbreviated else s.cn_allow_abbreviated end;
   return auprom_mt_dev.app_acct_settings();
 end $$;
 
@@ -2871,8 +2875,8 @@ begin
     if t in ('credit_note','debit_note') and refd.doc_type not in ('tax_invoice','tax_invoice_abb') then
       raise exception 'ใบลดหนี้/ใบเพิ่มหนี้ต้องอ้างอิงใบกำกับภาษี';
     end if;
-    if t = 'credit_note' and refd.doc_type = 'tax_invoice_abb' then
-      raise exception 'ออกใบลดหนี้อ้างอิงใบกำกับภาษีอย่างย่อไม่ได้ (เจ้าของกำหนด: ไม่ต้องรองรับ)';
+    if t = 'credit_note' and refd.doc_type = 'tax_invoice_abb' and not coalesce((s->>'cnAllowAbbreviated')::boolean, false) then
+      raise exception 'ออกใบลดหนี้อ้างอิงใบกำกับภาษีอย่างย่อไม่ได้ (เปิดได้ในการตั้งค่าภาษีของอู่: "ใบลดหนี้อ้างใบกำกับภาษีอย่างย่อ")';
     end if;
     if t in ('invoice','tax_invoice','tax_invoice_abb','receipt') and refd.doc_type not in ('quotation','invoice','tax_invoice','tax_invoice_abb') then
       raise exception 'อ้างอิงเอกสารประเภทนี้ไม่ได้';

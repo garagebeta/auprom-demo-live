@@ -112,7 +112,7 @@ export function IssueForm({ ctx, jobId, initialType, refDocId, depositId }: { ct
   const buyerTaxBad = !party && !useRefBuyer && buyer.taxId.trim() !== "" && !isValidTaxId(buyer.taxId);
 
   async function submit() {
-    if (docType === "credit_note" && refDoc?.docType === "tax_invoice_abb") return toast.error("ออกใบลดหนี้อ้างอิงใบกำกับภาษีอย่างย่อไม่ได้");
+    if (docType === "credit_note" && refDoc?.docType === "tax_invoice_abb" && !settings.cnAllowAbbreviated) return toast.error("ออกใบลดหนี้อ้างอิงใบกำกับภาษีอย่างย่อไม่ได้");
     if (!deposit && !lines.length) return toast.error("ใส่รายการอย่างน้อย 1 รายการ");
     if (buyerTaxBad) return toast.error("เลขประจำตัวผู้เสียภาษีผู้ซื้อไม่ถูกต้อง");
     setBusy(true);
