@@ -344,6 +344,7 @@ TXD_ID="$(jx "$TXD" ":'d'::jsonb->>'docId'")"
 asv $ADV $GA "select $S.app_acct_record_payment('{\"docId\":\"$TXD_ID\",\"method\":\"cash\",\"settleAmount\":500}')" >/dev/null
 expect_fail "ยอดใบใหม่น้อยกว่ายอดที่รับชำระแล้ว → ปฏิเสธ (ธุรกรรมย้อนกลับ ใบเดิมยังใช้งานอยู่)" "$(as_sql $ADV $GA "select $S.app_acct_void_reissue('{\"docId\":\"$TXD_ID\",\"reason\":\"ลดยอด\",\"doc\":{\"lines\":[{\"kind\":\"labor\",\"name\":\"x\",\"qty\":1,\"unitPrice\":100}]}}')")" "น้อยกว่ายอดที่รับชำระ"
 expect_str "หลังปฏิเสธ ใบเดิมยังออกอยู่ และไม่มีใบแทน" "$(val "select (select status from $S.acct_documents where doc_id='$TXD_ID') || ',' || (select count(*) from $S.acct_documents where replaces_doc_id='$TXD_ID')")" "issued,0"
+PAY_BEFORE="$(val "select count(*) from $S.acct_payments where garage_id='$GA' and voided_at is null")"
 RD="$(asv $ADV $GA "select $S.app_acct_void_reissue('{\"docId\":\"$TXD_ID\",\"reason\":\"แก้รายการ\",\"doc\":{\"lines\":[{\"kind\":\"labor\",\"name\":\"ค่าแรงใหม่\",\"qty\":1,\"unitPrice\":2000}]}}')")"
 RD_ID="$(jx "$RD" ":'d'::jsonb->>'docId'")"
 expect_str "รายการรับเงินย้ายตามไปที่ใบใหม่ (ค้างชำระ = 2140 − 500)" "$(asv $VIEW $GA "select (d->'balance'->>'settled') || ',' || (d->'balance'->>'outstanding') from (select $S.app_acct_document('$RD_ID') d) x")" "500.00,1640.00"
@@ -351,6 +352,16 @@ expect_eq "รายการรับเงินชี้ใบใหม่ �
 expect_str "ใบเดิม (ยกเลิก) ไม่เป็นลูกหนี้ ไม่มียอดค้าง" "$(asv $VIEW $GA "select count(*) from jsonb_array_elements($S.app_acct_receivables()) e where e->>'docId' = '$TXD_ID'")" "0"
 expect_ok "ใบลดหนี้/ใบเพิ่มหนี้ยังออกจากใบที่ออกแทนได้" "$(as_sql $ADV $GA "select $S.app_acct_issue('{\"docType\":\"credit_note\",\"refDocId\":\"$RD_ID\",\"reason\":\"ลดราคา\",\"lines\":[{\"kind\":\"labor\",\"name\":\"ลด\",\"qty\":1,\"unitPrice\":100}]}')")"
 expect_str "สำเนา = เนื้อหาเดิม: เปิดอ่านซ้ำได้ชุดเดียวกัน (เลขที่/วันที่/รายการ/ยอด/hash ไม่เปลี่ยน)" "$(asv $VIEW $GA "select (a = b)::text from (select $S.app_acct_document('$RS_ID') - 'balance' - 'payments' - 'related' - 'signatures' a, $S.app_acct_document('$RS_ID') - 'balance' - 'payments' - 'related' - 'signatures' b) x")" "true"
+
+# ใบที่ยกเลิกแล้วออกใบใหม่: ไม่แสดงรายการรับเงิน/มัดจำที่ย้ายไปใบใหม่ และไม่นับซ้ำที่ใด
+expect_str "ใบที่ยกเลิก (ถูกแทน) ไม่มีรายการรับเงินในบล็อกการชำระเงิน" "$(asv $VIEW $GA "select jsonb_array_length(d->'payments') from (select $S.app_acct_document('$TXA_ID') d) x")" "0"
+expect_str "ใบใหม่แสดงมัดจำที่ตัดมา 1 รายการ" "$(asv $VIEW $GA "select jsonb_array_length(d->'payments') from (select $S.app_acct_document('$RS_ID') d) x")" "1"
+expect_str "ใบเก่า (ยกเลิก) ที่เป็นต้นเรื่องของตัวเอง: ไม่มีรายการรับเงิน (ย้ายไปใบใหม่)" "$(asv $VIEW $GA "select jsonb_array_length(d->'payments') from (select $S.app_acct_document('$TXD_ID') d) x")" "0"
+expect_str "ใบใหม่ของใบเก่า: รายการรับเงิน 1 รายการ" "$(asv $VIEW $GA "select jsonb_array_length(d->'payments') from (select $S.app_acct_document('$RD_ID') d) x")" "1"
+expect_eq "รายการรับเงิน/มัดจำไม่ถูกทำซ้ำ: จำนวนแถวที่ยังไม่ยกเลิกของอู่ A ไม่เพิ่ม" "select count(*) from $S.acct_payments where garage_id='$GA' and voided_at is null" "$PAY_BEFORE"
+expect_eq "ไม่มีรายการรับเงินที่ชี้ใบที่ยกเลิกแล้วออกใบใหม่ (TXA/TXD)" "select count(*) from $S.acct_payments where garage_id='$GA' and voided_at is null and (doc_id in ('$TXA_ID','$TXD_ID') or root_doc_id in ('$TXA_ID','$TXD_ID'))" "0"
+expect_str "ลูกหนี้: ใบใหม่ (ต้นเรื่องของตัวเอง) รับแล้ว 500 ค้าง 1640 ครั้งเดียว ; ใบที่ยกเลิกไม่อยู่ในลูกหนี้" "$(asv $VIEW $GA "select count(*) || ',' || coalesce(max(e->>'settled'),'') || ',' || coalesce(max(e->>'outstanding'),'') from jsonb_array_elements($S.app_acct_receivables()) e where e->>'docId' in ('$RD_ID','$TXD_ID')")" "1,500.00,1533.00"
+expect_str "ใบแจ้งหนี้ IVA (ต้นเรื่องของ TXA) รับชำระ/มัดจำ 1070 ครั้งเดียว คงค้าง 535.54 (ไม่ถูกนับซ้ำหลังออกแทน)" "$(asv $VIEW $GA "select (d->'balance'->>'settled') || ',' || (d->'balance'->>'outstanding') from (select $S.app_acct_document('$IVA') d) x")" "1070.00,535.54"
 
 echo "== 17) ใบสำคัญจ่าย (payment voucher)"
 asv $OA $GA "select $S.app_acct_set_settings('$SET_VAT')" >/dev/null

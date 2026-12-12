@@ -3209,8 +3209,11 @@ begin
   select * into doc from __SCHEMA__.acct_documents where garage_id = g and doc_id = p_doc;
   if not found then raise exception 'ไม่พบเอกสาร'; end if;
   return __SCHEMA__._acct_doc_json(doc) || jsonb_build_object(
-    'payments', coalesce((select jsonb_agg(__SCHEMA__._acct_payment_json(x) order by x.paid_on, x.created_at) from __SCHEMA__.acct_payments x
-                          where x.garage_id = g and x.root_doc_id = doc.root_doc_id), '[]'::jsonb),
+    -- ใบที่ถูกยกเลิกแล้วออกใบใหม่แทน: รายการรับเงิน/มัดจำถูกย้ายไปใบใหม่แล้ว → ไม่แสดงในบล็อก "การชำระเงิน" ของใบที่ยกเลิก (กันเห็นยอดซ้ำ)
+    'payments', case when doc.status = 'cancelled' and exists (select 1 from __SCHEMA__.acct_documents r where r.garage_id = g and r.replaces_doc_id = doc.doc_id)
+                     then '[]'::jsonb
+                     else coalesce((select jsonb_agg(__SCHEMA__._acct_payment_json(x) order by x.paid_on, x.created_at) from __SCHEMA__.acct_payments x
+                          where x.garage_id = g and x.root_doc_id = doc.root_doc_id), '[]'::jsonb) end,
     'related', coalesce((select jsonb_agg(jsonb_build_object('docId', x.doc_id, 'docType', x.doc_type, 'docNo', x.doc_no, 'issueDate', x.issue_date,
                           'status', x.status, 'total', x.total) order by x.created_at) from __SCHEMA__.acct_documents x
                           where x.garage_id = g and (x.root_doc_id = doc.root_doc_id or x.ref_doc_id = doc.doc_id or x.doc_id = doc.ref_doc_id) and x.doc_id <> doc.doc_id), '[]'::jsonb),

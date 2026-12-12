@@ -211,8 +211,8 @@ function AcctPrintPage() {
             </table>
           </div>
 
-          {doc.docType === "receipt" || doc.combinedReceipt ? (
-            <div className="pd-box">
+          {(doc.docType === "receipt" || doc.combinedReceipt) && !(doc.status === "cancelled" && doc.replacedByDocNo) ? (
+            <div className="pd-box" data-testid="payment-block">
               <p className="pd-box-title">การชำระเงิน</p>
               {doc.payments.filter((p) => !p.voidedAt).length === 0 ? <p className="pd-text">—</p> : null}
               {doc.payments.filter((p) => !p.voidedAt).map((p) => (
