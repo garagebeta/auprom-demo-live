@@ -64,7 +64,7 @@ export function PurchasesTab({ ctx }: { ctx: AcctCtx }) {
           <Field label="วันที่ใบกำกับ"><Input type="date" value={f.invoiceDate} onChange={(e) => setF({ ...f, invoiceDate: e.target.value })} data-testid="pur-date" /></Field>
           <Field label="ใช้ในงวด" hint="ว่าง = เดือนของใบกำกับ"><Input type="month" value={f.claimPeriod} onChange={(e) => setF({ ...f, claimPeriod: e.target.value })} data-testid="pur-claim" /></Field>
           {lateEntry ? (
-            <p className="text-sm text-danger md:col-span-4" data-testid="pur-late-warning">⚠ เตือน: งวดที่ขอใช้ภาษีซื้อ ({f.claimPeriod || f.invoiceDate.slice(0, 7)}) เกิน 6 เดือนนับจากเดือนของใบกำกับภาษี ({f.invoiceDate.slice(0, 7)}) — บันทึกได้ แต่ปกติขอใช้ภาษีซื้อได้ภายใน 6 เดือน ให้ผู้ทำบัญชีตรวจ</p>
+            <p className="text-sm text-danger md:col-span-4" data-testid="pur-late-warning">⚠ เตือน: ใบกำกับภาษีซื้อเดือน {f.invoiceDate.slice(0, 7)} เกิน 6 เดือนแล้ว (นับถึงเดือนนี้ หรือถึงงวดที่ขอใช้ {f.claimPeriod || f.invoiceDate.slice(0, 7)}) — บันทึกได้ แต่ปกติขอใช้ภาษีซื้อได้ภายใน 6 เดือน ให้ผู้ทำบัญชีตรวจ</p>
           ) : null}
           <Field label="มูลค่าก่อน VAT"><Input value={f.base} inputMode="decimal" onChange={(e) => setF({ ...f, base: e.target.value })} data-testid="pur-base" /></Field>
           <Field label="VAT" hint={`ว่าง = ${money(autoVat)}`}><Input value={f.vat} inputMode="decimal" onChange={(e) => setF({ ...f, vat: e.target.value })} /></Field>
