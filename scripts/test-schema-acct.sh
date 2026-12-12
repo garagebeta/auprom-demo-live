@@ -218,6 +218,7 @@ expect_str "บันทึกใบกำกับภาษีซื้อ (ง
 expect_fail "บันทึกเลขซ้ำของผู้ขายเดิมไม่ได้" "$(as_sql $ADV $GA "select $S.app_acct_add_purchase('$PU')")" "บันทึกไว้แล้ว"
 expect_str "ภาษีซื้อเกิน 6 เดือน: บันทึกได้ แต่ติดธงเตือน lateClaim" "$(asv $ADV $GA "select (p->>'lateClaim') || ',' || (p->>'claimPeriod') from (select $S.app_acct_add_purchase('$PU'::jsonb || '{\"invoiceNo\":\"INV-78\",\"invoiceDate\":\"2026-05-01\",\"claimPeriod\":\"2026-12\"}') p) x")" "true,2026-12"
 expect_str "ภาษีซื้อภายใน 6 เดือน: ไม่ติดธง" "$(asv $ADV $GA "select p->>'lateClaim' from (select $S.app_acct_add_purchase('$PU'::jsonb || '{\"invoiceNo\":\"INV-79\",\"invoiceDate\":\"2026-06-01\",\"claimPeriod\":\"2026-12\"}') p) x")" "false"
+expect_str "ใบกำกับภาษีซื้อลงเดือนของตัวเอง แต่บันทึกช้าเกิน 6 เดือน: บันทึกได้ + ติดธงเตือน" "$(TODAY=2026-12-11 asv $ADV $GA "select p->>'lateClaim' from (select $S.app_acct_add_purchase('$PU'::jsonb || '{\"invoiceNo\":\"INV-81\",\"invoiceDate\":\"2026-04-10\"}') p) x")" "true"
 expect_fail "งวดขอใช้ภาษีซื้อก่อนเดือนของใบกำกับไม่ได้" "$(as_sql $ADV $GA "select $S.app_acct_add_purchase('$PU'::jsonb || '{\"invoiceNo\":\"INV-80\",\"invoiceDate\":\"2026-12-01\",\"claimPeriod\":\"2026-11\"}')")" "ไม่ก่อนเดือน"
 expect_str "รายการภาษีซื้อรายเดือน (3 รายการ, ธงเตือนคงอยู่ในรายการ)" "$(asv $VIEW $GA "select jsonb_array_length($S.app_acct_purchases('2026-12')) || ',' || (select count(*) from jsonb_array_elements($S.app_acct_purchases('2026-12')) e where (e->>'lateClaim')::boolean)")" "3,1"
 

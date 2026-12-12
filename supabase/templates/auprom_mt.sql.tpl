@@ -930,6 +930,12 @@ create table if not exists __SCHEMA__.acct_deposit_tax (
 );
 create index if not exists __PFX___acct_deposit_tax_doc_idx on __SCHEMA__.acct_deposit_tax (garage_id, doc_id);
 
+-- จำนวนเดือนจากเดือนของ d1 ถึงเดือนของ d2
+create or replace function __SCHEMA__._acct_months_since(d1 date, d2 date) returns int
+language sql immutable set search_path = pg_catalog as $$
+  select (extract(year from d2)::int * 12 + extract(month from d2)::int) - (extract(year from d1)::int * 12 + extract(month from d1)::int)
+$$;
+
 -- ใบกำกับภาษีซื้อที่อู่ได้รับ (เช่น ซื้ออะไหล่) สำหรับรายงานภาษีซื้อ ; claim_period = เดือนภาษีที่ขอใช้สิทธิ์
 create table if not exists __SCHEMA__.acct_purchases (
   garage_id        uuid not null references __SCHEMA__.garages (garage_id) on delete cascade,
@@ -3180,7 +3186,8 @@ language sql stable set search_path = pg_catalog, __SCHEMA__ as $$
   select jsonb_build_object('purchaseId', r.purchase_id, 'supplierName', r.supplier_name, 'supplierTaxId', r.supplier_tax_id,
     'supplierBranch', r.supplier_branch, 'invoiceNo', r.invoice_no, 'invoiceDate', r.invoice_date, 'claimPeriod', r.claim_period,
     'description', r.description, 'base', r.base_amount, 'vat', r.vat_amount, 'total', r.total, 'createdByEmail', r.created_by_email,
-    'lateClaim', ((substr(r.claim_period, 1, 4)::int * 12 + substr(r.claim_period, 6, 2)::int) - (extract(year from r.invoice_date)::int * 12 + extract(month from r.invoice_date)::int)) > 6,
+    'lateClaim', ((substr(r.claim_period, 1, 4)::int * 12 + substr(r.claim_period, 6, 2)::int) - (extract(year from r.invoice_date)::int * 12 + extract(month from r.invoice_date)::int)) > 6
+                 or __SCHEMA__._acct_months_since(r.invoice_date, __SCHEMA__._acct_today()) > 6,
     'createdAt', __SCHEMA__._iso(r.created_at), 'voidedAt', __SCHEMA__._iso(r.voided_at), 'voidReason', r.void_reason)
 $$;
 
@@ -3206,7 +3213,7 @@ begin
           btrim(p->>'invoiceNo'), idate, per, left(btrim(coalesce(p->>'description', '')), 500), base, vat, base + vat,
           __SCHEMA__.current_user_id(), __SCHEMA__._acct_me_email())
   returning * into r;
-  return __SCHEMA__._acct_purchase_json(r) || jsonb_build_object('lateClaim', months > 6);
+  return __SCHEMA__._acct_purchase_json(r) || jsonb_build_object('lateClaim', months > 6 or __SCHEMA__._acct_months_since(idate, __SCHEMA__._acct_today()) > 6);
 exception when unique_violation then
   raise exception 'ใบกำกับภาษีซื้อเลขนี้ของผู้ขายรายนี้บันทึกไว้แล้ว';
 end $$;

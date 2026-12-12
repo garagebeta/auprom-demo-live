@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { crc32 as zlibCrc32, inflateRawSync } from "node:zlib";
 import { computeTotals, round2, whtFor } from "./vat.ts";
 import { crc16, normalizePromptPayId, promptPayPayload } from "./promptpay.ts";
-import { agingBucket, agingSummary, claimMonthGap, goodsReport, jobMargin, purchaseVatReport, salesVatReport } from "./reports.ts";
+import { agingBucket, agingSummary, claimMonthGap, isLateClaim, isLateEntry, goodsReport, jobMargin, purchaseVatReport, salesVatReport } from "./reports.ts";
 import { paymentsGeneric, salesFlowAccount, salesGeneric, salesPeak, toCsv } from "./export.ts";
 import { buildXlsx, crc32 } from "./xlsx.ts";
 import { branchLabel, docTitle, isValidTaxId, type AcctDoc, type DocLine, type Receivable } from "./types.ts";
@@ -276,4 +276,11 @@ test("input VAT older than 6 months: flagged (warn), exactly 6 months not flagge
   assert.match(r.rows.find((x) => x.invoiceNo === "1")!.note, /เกิน 6 เดือน/);
   assert.equal(claimMonthGap("2025-12-31", "2026-06"), 6);
   assert.equal(claimMonthGap("2025-12-01", "2026-07"), 7);
+});
+
+test("input VAT entered more than 6 months after the invoice month is flagged even when claimed in the invoice month", () => {
+  assert.equal(isLateEntry("2026-04-10", "", "2026-12"), true);
+  assert.equal(isLateEntry("2026-06-01", "", "2026-12"), false);
+  assert.equal(isLateEntry("2026-04-10", "2026-12", "2026-05"), true);
+  assert.equal(isLateClaim({ invoiceDate: "2026-04-10", claimPeriod: "2026-04" }, "2026-12"), true);
 });

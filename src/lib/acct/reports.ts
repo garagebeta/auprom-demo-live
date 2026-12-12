@@ -94,8 +94,17 @@ export function claimMonthGap(invoiceDate: string, claimPeriod: string): number 
   const per = claimPeriod || invoiceDate.slice(0, 7);
   return Number(per.slice(0, 4)) * 12 + Number(per.slice(5, 7)) - (Number(invoiceDate.slice(0, 4)) * 12 + Number(invoiceDate.slice(5, 7)));
 }
-export function isLateClaim(p: Pick<Purchase, "invoiceDate" | "claimPeriod" | "lateClaim">): boolean {
-  return p.lateClaim ?? claimMonthGap(p.invoiceDate, p.claimPeriod) > 6;
+/** เดือนปัจจุบัน YYYY-MM ตามเวลาไทย */
+export function monthNowBkk(now: Date = new Date()): string {
+  return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Bangkok", year: "numeric", month: "2-digit" }).format(now).slice(0, 7);
+}
+/** เกิน 6 เดือน: งวดที่ขอใช้ห่างจากเดือนใบกำกับเกิน 6 เดือน หรือ ใบกำกับเก่ากว่าเดือนปัจจุบันเกิน 6 เดือน (บันทึกช้า) */
+export function isLateClaim(p: Pick<Purchase, "invoiceDate" | "claimPeriod" | "lateClaim">, today: string = monthNowBkk()): boolean {
+  return (p.lateClaim ?? false) || claimMonthGap(p.invoiceDate, p.claimPeriod) > 6 || claimMonthGap(p.invoiceDate, today) > 6;
+}
+export function isLateEntry(invoiceDate: string, claimPeriod: string, today: string = monthNowBkk()): boolean {
+  if (!invoiceDate) return false;
+  return claimMonthGap(invoiceDate, claimPeriod) > 6 || claimMonthGap(invoiceDate, today) > 6;
 }
 
 export function purchaseVatReport(rows: Purchase[], period: string): { rows: PurchaseVatRow[]; base: number; vat: number; total: number; lateCount: number } {

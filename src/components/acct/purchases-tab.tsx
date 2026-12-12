@@ -8,7 +8,7 @@ import type { AcctCtx } from "@/components/acct/ctx";
 import { acctAddPurchaseFn, acctPurchasesFn, acctVoidPurchaseFn } from "@/lib/acct/acct.functions";
 import { errText, money, monthNow } from "@/lib/acct/client";
 import { isValidTaxId, type Purchase } from "@/lib/acct/types";
-import { claimMonthGap, isLateClaim } from "@/lib/acct/reports";
+import { isLateClaim, isLateEntry } from "@/lib/acct/reports";
 import { round2 } from "@/lib/acct/vat";
 import { todayIso } from "@/lib/format";
 
@@ -25,7 +25,7 @@ export function PurchasesTab({ ctx }: { ctx: AcctCtx }) {
   if (!ctx.settings.vatRegistered) return <Card className="p-4 text-sm text-muted">อู่ไม่ได้จด VAT — ไม่มีภาษีซื้อให้ขอคืน</Card>;
   const autoVat = round2((Number(f.base) || 0) * ctx.settings.vatRate / 100);
   const taxBad = f.supplierTaxId.trim() !== "" && !isValidTaxId(f.supplierTaxId);
-  const lateEntry = Boolean(f.invoiceDate) && claimMonthGap(f.invoiceDate, f.claimPeriod) > 6;
+  const lateEntry = isLateEntry(f.invoiceDate, f.claimPeriod);
 
   async function add() {
     setBusy(true);

@@ -930,6 +930,12 @@ create table if not exists auprom_mt_dev.acct_deposit_tax (
 );
 create index if not exists auprom_mt_dev_acct_deposit_tax_doc_idx on auprom_mt_dev.acct_deposit_tax (garage_id, doc_id);
 
+-- จำนวนเดือนจากเดือนของ d1 ถึงเดือนของ d2
+create or replace function auprom_mt_dev._acct_months_since(d1 date, d2 date) returns int
+language sql immutable set search_path = pg_catalog as $$
+  select (extract(year from d2)::int * 12 + extract(month from d2)::int) - (extract(year from d1)::int * 12 + extract(month from d1)::int)
+$$;
+
 -- ใบกำกับภาษีซื้อที่อู่ได้รับ (เช่น ซื้ออะไหล่) สำหรับรายงานภาษีซื้อ ; claim_period = เดือนภาษีที่ขอใช้สิทธิ์
 create table if not exists auprom_mt_dev.acct_purchases (
   garage_id        uuid not null references auprom_mt_dev.garages (garage_id) on delete cascade,
@@ -3180,7 +3186,8 @@ language sql stable set search_path = pg_catalog, auprom_mt_dev as $$
   select jsonb_build_object('purchaseId', r.purchase_id, 'supplierName', r.supplier_name, 'supplierTaxId', r.supplier_tax_id,
     'supplierBranch', r.supplier_branch, 'invoiceNo', r.invoice_no, 'invoiceDate', r.invoice_date, 'claimPeriod', r.claim_period,
     'description', r.description, 'base', r.base_amount, 'vat', r.vat_amount, 'total', r.total, 'createdByEmail', r.created_by_email,
-    'lateClaim', ((substr(r.claim_period, 1, 4)::int * 12 + substr(r.claim_period, 6, 2)::int) - (extract(year from r.invoice_date)::int * 12 + extract(month from r.invoice_date)::int)) > 6,
+    'lateClaim', ((substr(r.claim_period, 1, 4)::int * 12 + substr(r.claim_period, 6, 2)::int) - (extract(year from r.invoice_date)::int * 12 + extract(month from r.invoice_date)::int)) > 6
+                 or auprom_mt_dev._acct_months_since(r.invoice_date, auprom_mt_dev._acct_today()) > 6,
     'createdAt', auprom_mt_dev._iso(r.created_at), 'voidedAt', auprom_mt_dev._iso(r.voided_at), 'voidReason', r.void_reason)
 $$;
 
@@ -3206,7 +3213,7 @@ begin
           btrim(p->>'invoiceNo'), idate, per, left(btrim(coalesce(p->>'description', '')), 500), base, vat, base + vat,
           auprom_mt_dev.current_user_id(), auprom_mt_dev._acct_me_email())
   returning * into r;
-  return auprom_mt_dev._acct_purchase_json(r) || jsonb_build_object('lateClaim', months > 6);
+  return auprom_mt_dev._acct_purchase_json(r) || jsonb_build_object('lateClaim', months > 6 or auprom_mt_dev._acct_months_since(idate, auprom_mt_dev._acct_today()) > 6);
 exception when unique_violation then
   raise exception 'ใบกำกับภาษีซื้อเลขนี้ของผู้ขายรายนี้บันทึกไว้แล้ว';
 end $$;
