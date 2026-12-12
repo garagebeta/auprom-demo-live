@@ -47,9 +47,9 @@ asv() { q -tA -c "$(as_sql "$1" "$2" "$3")" 2>&1 | tail -1; }
 echo "== 1) ติดตั้ง"
 if out="$(q -f "$mig/20261205090000_auprom_mt_dev.sql" 2>&1)"; then ok "migration ติดตั้งได้"; else bad "migration ติดตั้งได้" "$out"; exit 1; fi
 if out="$(q -f "$mig/20261205090000_auprom_mt_dev.sql" 2>&1)"; then ok "migration รันซ้ำได้"; else bad "migration รันซ้ำได้" "$out"; fi
-expect_eq "ตารางบัญชี 7 ตาราง เปิด RLS ครบ" "select count(*) from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='$S' and c.relname like 'acct\_%' and c.relkind='r' and c.relrowsecurity" "7"
-expect_eq "ตารางบัญชีมี policy ครบ 4 คำสั่ง และเขียนตรงเป็น false" "select count(*) from pg_policies where schemaname='$S' and tablename like 'acct\_%' and cmd <> 'SELECT' and coalesce(qual, with_check) = 'false'" "21"
-expect_eq "role authenticated เขียนตารางบัญชีตรงไม่ได้ (ไม่มีสิทธิ์ insert/update/delete)" "select bool_or(has_table_privilege('authenticated', '$S.'||t, p)) from unnest(array['acct_documents','acct_payments','acct_settings','acct_signatures','acct_counters','acct_purchases','acct_parties']) t, unnest(array['insert','update','delete']) p" "f"
+expect_eq "ตารางบัญชี 8 ตาราง เปิด RLS ครบ" "select count(*) from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='$S' and c.relname like 'acct\_%' and c.relkind='r' and c.relrowsecurity" "8"
+expect_eq "ตารางบัญชีมี policy ครบ 4 คำสั่ง และเขียนตรงเป็น false" "select count(*) from pg_policies where schemaname='$S' and tablename like 'acct\_%' and cmd <> 'SELECT' and coalesce(qual, with_check) = 'false'" "24"
+expect_eq "role authenticated เขียนตารางบัญชีตรงไม่ได้ (ไม่มีสิทธิ์ insert/update/delete)" "select bool_or(has_table_privilege('authenticated', '$S.'||t, p)) from unnest(array['acct_documents','acct_payments','acct_settings','acct_signatures','acct_counters','acct_purchases','acct_parties','acct_deposit_tax']) t, unnest(array['insert','update','delete']) p" "f"
 
 OA=00000000-0000-4000-8000-000000000001; ADV=00000000-0000-4000-8000-000000000002; MECH=00000000-0000-4000-8000-000000000003
 VIEW=00000000-0000-4000-8000-000000000004; OB=00000000-0000-4000-8000-000000000005; QCI=00000000-0000-4000-8000-000000000006
@@ -216,8 +216,10 @@ echo "== 11) ภาษีซื้อ"
 PU="{\"supplierName\":\"ร้านอะไหล่ ทดสอบ\",\"supplierTaxId\":\"0105537000023\",\"invoiceNo\":\"INV-77\",\"invoiceDate\":\"2026-12-05\",\"base\":1000,\"vat\":70,\"description\":\"ไฟหน้า\"}"
 expect_str "บันทึกใบกำกับภาษีซื้อ (งวดตามวันที่ใบกำกับ)" "$(asv $ADV $GA "select (p->>'claimPeriod') || ',' || (p->>'total') from (select $S.app_acct_add_purchase('$PU') p) x")" "2026-12,1070.00"
 expect_fail "บันทึกเลขซ้ำของผู้ขายเดิมไม่ได้" "$(as_sql $ADV $GA "select $S.app_acct_add_purchase('$PU')")" "บันทึกไว้แล้ว"
-expect_fail "ขอใช้ภาษีซื้อเกิน 6 เดือนไม่ได้" "$(as_sql $ADV $GA "select $S.app_acct_add_purchase('$PU'::jsonb || '{\"invoiceNo\":\"INV-78\",\"invoiceDate\":\"2026-05-01\",\"claimPeriod\":\"2026-12\"}')")" "6 เดือน"
-expect_str "รายการภาษีซื้อรายเดือน" "$(asv $VIEW $GA "select jsonb_array_length($S.app_acct_purchases('2026-12'))")" "1"
+expect_str "ภาษีซื้อเกิน 6 เดือน: บันทึกได้ แต่ติดธงเตือน lateClaim" "$(asv $ADV $GA "select (p->>'lateClaim') || ',' || (p->>'claimPeriod') from (select $S.app_acct_add_purchase('$PU'::jsonb || '{\"invoiceNo\":\"INV-78\",\"invoiceDate\":\"2026-05-01\",\"claimPeriod\":\"2026-12\"}') p) x")" "true,2026-12"
+expect_str "ภาษีซื้อภายใน 6 เดือน: ไม่ติดธง" "$(asv $ADV $GA "select p->>'lateClaim' from (select $S.app_acct_add_purchase('$PU'::jsonb || '{\"invoiceNo\":\"INV-79\",\"invoiceDate\":\"2026-06-01\",\"claimPeriod\":\"2026-12\"}') p) x")" "false"
+expect_fail "งวดขอใช้ภาษีซื้อก่อนเดือนของใบกำกับไม่ได้" "$(as_sql $ADV $GA "select $S.app_acct_add_purchase('$PU'::jsonb || '{\"invoiceNo\":\"INV-80\",\"invoiceDate\":\"2026-12-01\",\"claimPeriod\":\"2026-11\"}')")" "ไม่ก่อนเดือน"
+expect_str "รายการภาษีซื้อรายเดือน (3 รายการ, ธงเตือนคงอยู่ในรายการ)" "$(asv $VIEW $GA "select jsonb_array_length($S.app_acct_purchases('2026-12')) || ',' || (select count(*) from jsonb_array_elements($S.app_acct_purchases('2026-12')) e where (e->>'lateClaim')::boolean)")" "3,1"
 
 echo "== 12) ลายเซ็น + sha256 ของเนื้อหา"
 IMG='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=='
@@ -249,6 +251,43 @@ expect_fail "อู่ B เซ็นใบงานของ A ไม่ได�
 expect_str "ช่างอ่านตารางเอกสารของอู่ตัวเองได้ 0 แถว (RLS)" "$(asv $MECH $GA "select count(*) from $S.acct_documents") $(asv $MECH $GA "select count(*) from $S.acct_payments") $(asv $MECH $GA "select count(*) from $S.acct_signatures")" "0 0 0"
 expect_str "ผู้ชม (viewer) อ่านตารางเอกสารได้" "$(asv $VIEW $GA "select count(*) > 0 from $S.acct_documents")" "t"
 expect_str "อู่ B เริ่มเลขของตัวเองที่ 0001 (แยกตัวนับต่ออู่)" "$(asv $OB $GB "select $S.app_acct_issue('{\"docType\":\"invoice\",\"buyer\":{\"name\":\"x\"},\"lines\":$L1}') ->> 'docNo'")" "IV2612-0001"
+
+echo "== 15) ข้อกำหนดเจ้าของ 12 ธ.ค. 2026: ใบลดหนี้อ้างใบกำกับอย่างย่อไม่ได้ / ปี พ.ศ.-ค.ศ. / ใบกำกับภาษีค่ามัดจำ"
+AB2="$(asv $ADV $GA "select $S.app_acct_issue('{\"docType\":\"tax_invoice_abb\",\"lines\":$L1}') ->> 'docId'")"
+expect_fail "ใบลดหนี้อ้างอิงใบกำกับภาษีอย่างย่อถูกปฏิเสธ" "$(as_sql $ADV $GA "select $S.app_acct_issue('{\"docType\":\"credit_note\",\"refDocId\":\"$AB2\",\"reason\":\"คืนของ\",\"lines\":[{\"kind\":\"part\",\"name\":\"คืน\",\"qty\":1,\"unitPrice\":10}]}')")" "อย่างย่อ"
+expect_ok "ใบเพิ่มหนี้อ้างอิงใบกำกับภาษีอย่างย่อยังทำได้ (ไม่ได้ห้าม)" "$(as_sql $ADV $GA "select $S.app_acct_issue('{\"docType\":\"debit_note\",\"refDocId\":\"$AB2\",\"reason\":\"เพิ่ม\",\"buyer\":{\"name\":\"ลูกค้า\",\"address\":\"1 ถนน\"},\"lines\":[{\"kind\":\"part\",\"name\":\"เพิ่ม\",\"qty\":1,\"unitPrice\":10}]}')")"
+# ปีในเลขเอกสาร: สลับ ค.ศ. ↔ พ.ศ. กลางเดือน
+RC_BEFORE="$(val "select last_number from $S.acct_counters where garage_id='$GA' and doc_type='receipt' and period_key='2612'")"
+q -c "$(as_sql $OA $GA "select $S.app_acct_set_settings('$SET_VAT'::jsonb || '{\"docFormats\":{\"yearStyle\":\"be\"}}')")" >/dev/null
+RC_BE="$(asv $ADV $GA "select $S.app_acct_issue('{\"docType\":\"receipt\",\"buyer\":{\"name\":\"x\"},\"lines\":$L1}') ->> 'docNo'")"
+expect_str "เปลี่ยนเป็น พ.ศ. กลางเดือน: ใช้เลขปี พ.ศ. (RC6912-…) และเริ่มชุดใหม่ที่ 0001" "$RC_BE" "RC6912-0001"
+asv $ADV $GA "select $S.app_acct_issue('{\"docType\":\"receipt\",\"buyer\":{\"name\":\"x\"},\"lines\":$L1}')" >/dev/null
+q -c "$(as_sql $OA $GA "select $S.app_acct_set_settings('$SET_VAT')")" >/dev/null
+expect_str "เปลี่ยนกลับเป็น ค.ศ.: ตัวนับเดิมวิ่งต่อจากเลขล่าสุด ไม่เริ่มใหม่ ไม่ซ้ำ" "$(asv $ADV $GA "select $S.app_acct_issue('{\"docType\":\"receipt\",\"buyer\":{\"name\":\"x\"},\"lines\":$L1}') ->> 'docNo'")" "RC2612-$(printf '%04d' $((RC_BEFORE+1)))"
+expect_eq "เลขที่เอกสารไม่ซ้ำทั้งอู่ต่อประเภท" "select count(*) = count(distinct doc_no) from $S.acct_documents where garage_id='$GA' and doc_type='receipt'" "t"
+expect_fail "ผู้จัดการ/ที่ปรึกษาเปลี่ยนรูปแบบเลข (ตั้งค่า) ไม่ได้" "$(as_sql $ADV $GA "select $S.app_acct_set_settings('$SET_VAT'::jsonb || '{\"docFormats\":{\"yearStyle\":\"be\"}}')")" "เฉพาะเจ้าของ"
+# มัดจำ ก) ออกใบกำกับภาษีตอนรับมัดจำ
+DA="$(asv $ADV $GA "select $S.app_acct_record_payment('{\"kind\":\"deposit\",\"method\":\"transfer\",\"settleAmount\":1070,\"jobRef\":\"job-1\",\"payerName\":\"ลูกค้า มัดจำ ก\",\"depositTaxInvoice\":true}') ->> 'paymentId'")"
+DB_="$(asv $ADV $GA "select $S.app_acct_record_payment('{\"kind\":\"deposit\",\"method\":\"cash\",\"settleAmount\":1000,\"jobRef\":\"job-1\",\"payerName\":\"ลูกค้า มัดจำ ข\",\"depositTaxInvoice\":false}') ->> 'paymentId'")"
+expect_fail "มัดจำที่เลือกออกใบกำกับตอนใบสุดท้าย ออกใบกำกับภาษีค่ามัดจำไม่ได้" "$(as_sql $ADV $GA "select $S.app_acct_issue('{\"docType\":\"tax_invoice\",\"depositPaymentId\":\"$DB_\"}')")" "ตอนใบสุดท้าย"
+DTA="$(asv $ADV $GA "select $S.app_acct_issue('{\"docType\":\"tax_invoice\",\"depositPaymentId\":\"$DA\",\"partyId\":\"$PARTY\"}')")"
+DTA_ID="$(q -tA -v d="$DTA" <<<"select :'d'::jsonb->>'docId'")"
+expect_str "ใบกำกับภาษีค่ามัดจำ 1070 → ฐาน 1000 VAT 70, เป็นใบกำกับภาษีค่ามัดจำ, ไม่ใช่เอกสารตั้งหนี้" "$(q -tA -v d="$DTA" <<<"select concat_ws(',', :'d'::jsonb->>'base', :'d'::jsonb->>'vat', :'d'::jsonb->>'total', :'d'::jsonb->>'depositTaxInvoice', :'d'::jsonb->>'receivable')")" "1000.00,70.00,1070.00,true,false"
+expect_fail "ออกใบกำกับภาษีค่ามัดจำซ้ำไม่ได้" "$(as_sql $ADV $GA "select $S.app_acct_issue('{\"docType\":\"tax_invoice\",\"depositPaymentId\":\"$DA\"}')")" "ออกใบกำกับภาษีแล้ว"
+expect_fail "ยกเลิกเงินมัดจำที่ออกใบกำกับภาษีแล้วยังไม่ได้" "$(as_sql $ADV $GA "select $S.app_acct_void_payment('$DA', 'ทดสอบ')")" "ยกเลิกใบกำกับภาษีค่ามัดจำก่อน"
+expect_str "ลูกหนี้ไม่รวมใบกำกับภาษีค่ามัดจำ" "$(asv $VIEW $GA "select count(*) from jsonb_array_elements($S.app_acct_receivables()) e where e->>'docId' = '$DTA_ID'")" "0"
+IVA="$(asv $ADV $GA "select $S.app_acct_issue('{\"docType\":\"invoice\",\"partyId\":\"$PARTY\",\"jobRef\":\"job-1\",\"lines\":$LINES}') ->> 'docId'")"
+asv $ADV $GA "select $S.app_acct_apply_deposit('$DA', '$IVA')" >/dev/null
+TXA="$(asv $ADV $GA "select $S.app_acct_issue('{\"docType\":\"tax_invoice\",\"refDocId\":\"$IVA\",\"combinedReceipt\":true,\"lines\":$LINES}')")"
+expect_str "ใบกำกับภาษีใบสุดท้ายแสดงมัดจำที่ออกใบกำกับแล้ว (ตัดออก ฐาน 1000 VAT 70)" "$(q -tA -v d="$TXA" <<<"select concat_ws(',', jsonb_array_length(:'d'::jsonb->'depositOffsets'), :'d'::jsonb->'depositOffsets'->0->>'base', :'d'::jsonb->'depositOffsets'->0->>'vat', :'d'::jsonb->>'total')")" "1,1000.00,70.00,1605.54"
+expect_fail "ยกเลิกใบแจ้งหนี้ที่มีเงินมัดจำตัดเข้ามาไม่ได้ (ต้องยกเลิกรายการรับเงินก่อน)" "$(as_sql $ADV $GA "select $S.app_acct_cancel('$IVA', 'ทดสอบ')")" "รับชำระอ้างอิง"
+# มัดจำ ข) ออกใบกำกับภาษีทีหลัง (ตอนใบสุดท้าย)
+IVB="$(asv $ADV $GA "select $S.app_acct_issue('{\"docType\":\"invoice\",\"partyId\":\"$PARTY\",\"jobRef\":\"job-1\",\"lines\":$LINES}') ->> 'docId'")"
+asv $ADV $GA "select $S.app_acct_apply_deposit('$DB_', '$IVB')" >/dev/null
+TXB="$(asv $ADV $GA "select $S.app_acct_issue('{\"docType\":\"tax_invoice\",\"refDocId\":\"$IVB\",\"combinedReceipt\":true,\"lines\":$LINES}')")"
+expect_str "มัดจำที่เลือกออกทีหลัง: ใบกำกับภาษีใบสุดท้ายไม่มีการตัดมัดจำ (VAT เต็มจำนวนครั้งเดียว)" "$(q -tA -v d="$TXB" <<<"select jsonb_array_length(:'d'::jsonb->'depositOffsets')")" "0"
+expect_str "รายการเอกสารบอกใบกำกับภาษีค่ามัดจำ" "$(asv $VIEW $GA "select count(*) from jsonb_array_elements($S.app_acct_documents('{}')) e where (e->>'depositTaxInvoice')::boolean")" "1"
+expect_str "ช่างอ่านตารางผูกใบกำกับภาษีค่ามัดจำไม่ได้" "$(q -tA -c "$(as_sql $MECH $GA "select count(*) from $S.acct_deposit_tax")" 2>&1 | tail -1)" "0"
 
 echo "== 14) ลบอู่ (คอนโซล) ลบข้อมูลบัญชีตาม (cascade)"
 q -c "$(as_sql $OA $GC "select $S.app_acct_set_settings('$SET_VAT'); select $S.app_acct_issue('{\"docType\":\"tax_invoice_abb\",\"lines\":$L1}');")" >/dev/null

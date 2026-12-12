@@ -107,6 +107,7 @@ function AcctPrintPage() {
             <div className="pd-title">
               <p className="pd-title-main" data-testid="doc-title">{title}</p>
               <p className="pd-title-sub">{SUBTITLE[doc.docType]} · {copy ? "สำเนา" : "ต้นฉบับ"}</p>
+              {doc.depositTaxInvoice ? <p className="pd-title-sub" data-testid="deposit-tax-label">ค่ามัดจำ</p> : null}
               <div className="pd-title-meta">
                 <p>เลขที่ <b data-testid="doc-no">{doc.docNo}</b></p>
                 <p>วันที่ {thaiDateTime(doc.issueDate)}</p>
@@ -196,6 +197,12 @@ function AcctPrintPage() {
                   </>
                 ) : null}
                 <tr><td><b>รวมทั้งสิ้น</b></td><td className="text-right"><b data-testid="doc-total">{money(doc.total)}</b></td></tr>
+                {(doc.depositOffsets ?? []).map((o) => (
+                  <tr key={o.docId} data-testid="deposit-offset"><td>หัก มัดจำที่ออกใบกำกับภาษี {o.docNo} แล้ว (ฐาน {money(o.base)} + VAT {money(o.vat)})</td><td className="text-right">-{money(o.total)}</td></tr>
+                ))}
+                {(doc.depositOffsets ?? []).length ? (
+                  <tr><td><b>คงเหลือส่วนที่ยังไม่ได้ออกใบกำกับภาษี</b></td><td className="text-right"><b>{money(doc.total - (doc.depositOffsets ?? []).reduce((x, o) => x + o.total, 0))}</b></td></tr>
+                ) : null}
               </tbody>
             </table>
           </div>

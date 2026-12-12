@@ -17,7 +17,9 @@ function nextTypes(doc: AcctDoc, vat: boolean): DocType[] {
   const out: DocType[] = [];
   if (t === "quotation") out.push("invoice", "receipt", "tax_invoice", "tax_invoice_abb");
   if (t === "invoice") out.push("receipt", "tax_invoice", "tax_invoice_abb");
-  if (t === "tax_invoice" || t === "tax_invoice_abb") out.push("receipt", "credit_note", "debit_note");
+  if (t === "tax_invoice") out.push("receipt", "credit_note", "debit_note");
+  // ใบกำกับภาษีอย่างย่อ: ไม่มีใบลดหนี้ (เจ้าของกำหนด 12 ธ.ค. 2026)
+  if (t === "tax_invoice_abb") out.push("receipt", "debit_note");
   return out.filter((x) => vat || !TAX_DOC_TYPES.includes(x));
 }
 
@@ -74,7 +76,7 @@ export function DocsTab({ ctx, onNew }: { ctx: AcctCtx; onNew: (type?: DocType, 
               <tr key={d.docId} className="border-t border-border align-top" data-testid="doc-row" data-docno={d.docNo}>
                 <td className="p-2 whitespace-nowrap">{d.issueDate}</td>
                 <td className="p-2 font-mono"><Link to="/print/acct/$docId" params={{ docId: d.docId }} className="text-accent underline">{d.docNo}</Link></td>
-                <td className="p-2">{DOC_TYPE_LABEL[d.docType]}{d.combinedReceipt ? "/ใบเสร็จ" : ""}</td>
+                <td className="p-2">{DOC_TYPE_LABEL[d.docType]}{d.combinedReceipt ? "/ใบเสร็จ" : ""}{d.depositTaxInvoice ? " (ค่ามัดจำ)" : ""}</td>
                 <td className="p-2">{d.buyer.name || "เงินสด"}</td>
                 <td className="p-2">{[d.jobNo, d.vehicle.plate].filter(Boolean).join(" · ")}</td>
                 <td className="p-2 text-right">{money(d.total)}</td>

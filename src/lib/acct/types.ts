@@ -112,9 +112,15 @@ export type AcctDoc = {
   cancelledByEmail: string;
   cancelReason: string;
   receivable: boolean;
+  /** ใบกำกับภาษีค่ามัดจำ (ออกตอนรับเงินมัดจำ) */
+  depositTaxInvoice?: boolean;
+  /** ใบกำกับภาษีค่ามัดจำที่ต้องตัดออกจากใบกำกับภาษีใบสุดท้ายนี้ (กัน VAT ซ้ำ) */
+  depositOffsets?: DepositOffset[];
   balance: Balance | null;
   payStatus: PayStatus;
 };
+export type DepositOffset = { paymentId: string; docId: string; docNo: string; issueDate: string; base: number; vat: number; total: number };
+
 export type AcctPayment = {
   paymentId: string;
   docId: string | null;
@@ -135,6 +141,9 @@ export type AcctPayment = {
   payerName: string;
   partyKind: PartyKind;
   depositTaxInvoice: boolean;
+  /** ใบกำกับภาษีค่ามัดจำที่ออกแล้ว (ยังไม่ยกเลิก) */
+  depositTaxDocId?: string | null;
+  depositTaxDocNo?: string | null;
   recordedByEmail: string;
   createdAt: string;
   voidedAt: string | null;
@@ -192,6 +201,8 @@ export type Purchase = {
   createdAt: string;
   voidedAt: string | null;
   voidReason: string;
+  /** งวดที่ขอใช้ภาษีซื้อห่างจากเดือนของใบกำกับเกิน 6 เดือน (เตือน ไม่ห้าม) */
+  lateClaim?: boolean;
 };
 
 /** ชื่อเอกสารที่พิมพ์ (ใบกำกับภาษีเต็มรูปต้องมีคำว่า "ใบกำกับภาษี") */

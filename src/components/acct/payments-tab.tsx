@@ -67,7 +67,20 @@ export function PaymentsTab({ ctx }: { ctx: AcctCtx }) {
         {deposits.length === 0 ? <p className="text-sm text-muted">ไม่มี</p> : null}
         {deposits.map((p) => (
           <div key={p.paymentId} className="flex flex-wrap items-center gap-2 text-sm">
-            <span>{p.paidOn} · {p.payerName || "—"} · {PAY_METHOD_LABEL[p.method]} {money(p.settleAmount)} {p.depositTaxInvoice ? "· ต้องออกใบกำกับภาษีสำหรับมัดจำ" : ""}</span>
+            <span data-testid="deposit-row" data-payment={p.paymentId}>
+              {p.paidOn} · {p.payerName || "—"} · {PAY_METHOD_LABEL[p.method]} {money(p.settleAmount)}{" "}
+              {p.depositTaxInvoice ? (
+                p.depositTaxDocId ? (
+                  <>· ออกใบกำกับภาษีค่ามัดจำแล้ว <Link to="/print/acct/$docId" params={{ docId: p.depositTaxDocId }} className="text-accent underline" data-testid="deposit-tax-doc">{p.depositTaxDocNo}</Link></>
+                ) : (
+                  <>· เลือกออกใบกำกับภาษีตอนรับมัดจำ{" "}
+                    {canIssue && ctx.settings.vatRegistered ? (
+                      <Link to="/billing" search={{ tab: "issue", type: "tax_invoice", deposit: p.paymentId }} className="text-accent underline" data-testid="deposit-tax-issue">ออกใบกำกับภาษีค่ามัดจำ</Link>
+                    ) : null}
+                  </>
+                )
+              ) : "· ออกใบกำกับภาษีตอนใบสุดท้าย (ยอดเต็ม)"}
+            </span>
             {canIssue && recv.length ? (
               <NativeSelect className="ml-auto max-w-xs" value="" onChange={(e) => e.target.value && void applyDeposit(p, e.target.value)}>
                 <option value="">ตัดเข้าเอกสาร…</option>
@@ -291,7 +304,7 @@ function DepositDialog({ ctx, open, onOpenChange, onSaved }: { ctx: AcctCtx; ope
           </div>
           {ctx.settings.vatRegistered ? (
             <label className="flex items-center gap-2 text-sm">
-              <input type="checkbox" checked={needTax} onChange={(e) => setNeedTax(e.target.checked)} /> ต้องออกใบกำกับภาษีสำหรับมัดจำนี้ (ให้ผู้ทำบัญชียืนยันกรณีของอู่)
+              <input type="checkbox" checked={needTax} onChange={(e) => setNeedTax(e.target.checked)} data-testid="deposit-tax-now" /> ออกใบกำกับภาษีตอนรับมัดจำนี้ (ไม่ติ๊ก = ออกใบกำกับภาษีทีหลังตอนใบสุดท้าย สำหรับยอดเต็ม)
             </label>
           ) : null}
           <div className="flex justify-end gap-2">

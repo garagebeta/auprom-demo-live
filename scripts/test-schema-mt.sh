@@ -78,7 +78,7 @@ file_ok "migration รันซ้ำได้ (idempotent)" "$mig/2026120509000
 expect_eq "ทุกตารางมี garage_id (ยกเว้น app_users, platform_admins, platform_audit ซึ่งเป็นระดับแพลตฟอร์ม)" \
   "select coalesce(string_agg(c.relname, ','), '') from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='$S' and c.relkind='r' and c.relname not in ('app_users','platform_admins','platform_audit') and not exists (select 1 from pg_attribute a where a.attrelid=c.oid and a.attname='garage_id' and a.attnotnull)" ""
 expect_eq "จำนวนตารางที่มี garage_id (รวม platform_snapshots)" \
-  "select count(*) from pg_class c join pg_namespace n on n.oid=c.relnamespace join pg_attribute a on a.attrelid=c.oid and a.attname='garage_id' where n.nspname='$S' and c.relkind='r'" "45"
+  "select count(*) from pg_class c join pg_namespace n on n.oid=c.relnamespace join pg_attribute a on a.attrelid=c.oid and a.attname='garage_id' where n.nspname='$S' and c.relkind='r'" "46"
 expect_eq "PK ทุกตาราง (ยกเว้น app_users, platform_admins) มี garage_id" \
   "select coalesce(string_agg(c.relname, ','), '') from pg_constraint k join pg_class c on c.oid=k.conrelid join pg_namespace n on n.oid=c.relnamespace where n.nspname='$S' and k.contype='p' and c.relname not in ('app_users','platform_admins','platform_audit') and not exists (select 1 from pg_attribute a where a.attrelid=c.oid and a.attname='garage_id' and a.attnum = any(k.conkey))" ""
 expect_eq "FK ระหว่างตารางข้อมูลอู่ทุกเส้นมี garage_id (อ้างข้ามอู่ไม่ได้)" \

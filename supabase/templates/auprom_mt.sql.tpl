@@ -917,6 +917,19 @@ create table if not exists __SCHEMA__.acct_payments (
 create index if not exists __PFX___acct_payments_root_idx on __SCHEMA__.acct_payments (garage_id, root_doc_id);
 create index if not exists __PFX___acct_payments_day_idx on __SCHEMA__.acct_payments (garage_id, paid_on);
 
+-- ใบกำกับภาษีค่ามัดจำ: ผูกเงินมัดจำ (ที่เลือก "ออกใบกำกับภาษีตอนรับมัดจำ") กับใบกำกับภาษีที่ออกให้
+-- ตารางแยก เพราะแถวรับเงิน/เอกสารแก้ไม่ได้ ; ใช้ตัดยอดมัดจำนี้ออกจากรายงานภาษีขายของใบกำกับภาษีใบสุดท้าย (กัน VAT ซ้ำ)
+create table if not exists __SCHEMA__.acct_deposit_tax (
+  garage_id   uuid not null references __SCHEMA__.garages (garage_id) on delete cascade,
+  payment_id  uuid not null,
+  doc_id      uuid not null,
+  created_at  timestamptz not null default now(),
+  primary key (garage_id, payment_id),
+  foreign key (garage_id, payment_id) references __SCHEMA__.acct_payments (garage_id, payment_id) on delete cascade,
+  foreign key (garage_id, doc_id) references __SCHEMA__.acct_documents (garage_id, doc_id) on delete cascade
+);
+create index if not exists __PFX___acct_deposit_tax_doc_idx on __SCHEMA__.acct_deposit_tax (garage_id, doc_id);
+
 -- ใบกำกับภาษีซื้อที่อู่ได้รับ (เช่น ซื้ออะไหล่) สำหรับรายงานภาษีซื้อ ; claim_period = เดือนภาษีที่ขอใช้สิทธิ์
 create table if not exists __SCHEMA__.acct_purchases (
   garage_id        uuid not null references __SCHEMA__.garages (garage_id) on delete cascade,
@@ -1317,6 +1330,7 @@ begin
     ['acct_payments',     format('__SCHEMA__.has_access(garage_id, null, %s)', r_mread),      'false'],
     ['acct_purchases',    format('__SCHEMA__.has_access(garage_id, null, %s)', r_mread),      'false'],
     ['acct_signatures',   format('__SCHEMA__.has_access(garage_id, null, %s)', r_mread),      'false'],
+    ['acct_deposit_tax',  format('__SCHEMA__.has_access(garage_id, null, %s)', r_mread),      'false'],
     ['platform_admins',   '__SCHEMA__.is_platform_admin()',                                   'false'],
     ['platform_audit',    '__SCHEMA__.is_platform_admin()',                                   'false'],
     ['platform_snapshots', '__SCHEMA__.is_platform_admin()',                                  'false'],
@@ -2658,6 +2672,7 @@ $$;
 create or replace function __SCHEMA__._acct_is_receivable(d __SCHEMA__.acct_documents) returns boolean
 language sql immutable set search_path = pg_catalog as $$
   select d.doc_type in ('invoice','tax_invoice','tax_invoice_abb') and d.root_doc_id = d.doc_id
+     and not exists (select 1 from __SCHEMA__.acct_deposit_tax l where l.garage_id = d.garage_id and l.doc_id = d.doc_id)
 $$;
 
 create or replace function __SCHEMA__._acct_doc_json(d __SCHEMA__.acct_documents) returns jsonb
@@ -2681,6 +2696,8 @@ begin
     'createdByEmail', d.created_by_email, 'createdAt', __SCHEMA__._iso(d.created_at),
     'cancelledAt', __SCHEMA__._iso(d.cancelled_at), 'cancelledByEmail', d.cancelled_by_email, 'cancelReason', d.cancel_reason,
     'receivable', __SCHEMA__._acct_is_receivable(d),
+    'depositTaxInvoice', exists (select 1 from __SCHEMA__.acct_deposit_tax l where l.garage_id = d.garage_id and l.doc_id = d.doc_id),
+    'depositOffsets', __SCHEMA__._acct_deposit_offsets(d.garage_id, d),
     'balance', case when b is null then null else b || jsonb_build_object('outstanding', outstanding) end,
     'payStatus', st);
 end $$;
@@ -2692,6 +2709,10 @@ language sql stable security definer set search_path = pg_catalog, __SCHEMA__ as
     'kind', p.kind, 'method', p.method, 'settleAmount', p.settle_amount, 'amount', p.amount, 'whtRate', p.wht_rate, 'whtBase', p.wht_base,
     'whtAmount', p.wht_amount, 'whtCertNo', p.wht_cert_no, 'paidOn', p.paid_on, 'reference', p.reference, 'note', p.note,
     'jobRef', p.job_ref, 'payerName', p.payer_name, 'partyKind', p.party_kind, 'depositTaxInvoice', p.deposit_tax_invoice,
+    'depositTaxDocId', (select x.doc_id from __SCHEMA__.acct_deposit_tax l join __SCHEMA__.acct_documents x on x.garage_id = l.garage_id and x.doc_id = l.doc_id
+                         where l.garage_id = p.garage_id and l.payment_id = p.payment_id and x.status = 'issued'),
+    'depositTaxDocNo', (select x.doc_no from __SCHEMA__.acct_deposit_tax l join __SCHEMA__.acct_documents x on x.garage_id = l.garage_id and x.doc_id = l.doc_id
+                         where l.garage_id = p.garage_id and l.payment_id = p.payment_id and x.status = 'issued'),
     'recordedByEmail', p.recorded_by_email, 'createdAt', __SCHEMA__._iso(p.created_at), 'voidedAt', __SCHEMA__._iso(p.voided_at),
     'voidedByEmail', p.voided_by_email, 'voidReason', p.void_reason)
 $$;
@@ -2800,12 +2821,33 @@ declare
   tot jsonb; fmt jsonb; per text; pkey text; n int; dno text; d date := __SCHEMA__._acct_today(); due date;
   content jsonb; reason text := btrim(coalesce(p->>'reason', '')); prior numeric; new_id uuid := gen_random_uuid(); doc __SCHEMA__.acct_documents;
   warranty text;
+  dep_id uuid := nullif(p->>'depositPaymentId', '')::uuid; dep __SCHEMA__.acct_payments; linked uuid;
 begin
   if t not in ('quotation','invoice','tax_invoice_abb','tax_invoice','receipt','credit_note','debit_note') then raise exception 'ประเภทเอกสารไม่ถูกต้อง'; end if;
   s := __SCHEMA__._acct_settings_json(g);
   vat_on := (s->>'vatRegistered')::boolean; rate := (s->>'vatRate')::numeric; incl := (s->>'pricesIncludeVat')::boolean;
   if is_tax and not vat_on then
     raise exception 'อู่นี้ไม่ได้จดทะเบียนภาษีมูลค่าเพิ่ม จึงออกใบกำกับภาษี/ใบลดหนี้/ใบเพิ่มหนี้ไม่ได้' using errcode = '42501';
+  end if;
+  -- ใบกำกับภาษีค่ามัดจำ (ออกตอนรับเงินมัดจำ): ยอด = เงินมัดจำ (รวม VAT) ; ไม่ใช่เอกสารตั้งหนี้ ; ผูกกับเงินมัดจำ
+  if dep_id is not null then
+    if t not in ('tax_invoice','tax_invoice_abb') then raise exception 'ใบกำกับภาษีค่ามัดจำต้องเป็นใบกำกับภาษี'; end if;
+    if ref_id is not null then raise exception 'ใบกำกับภาษีค่ามัดจำอ้างอิงเอกสารอื่นไม่ได้'; end if;
+    select * into dep from __SCHEMA__.acct_payments where garage_id = g and payment_id = dep_id for update;
+    if not found or dep.kind <> 'deposit' then raise exception 'ไม่พบเงินมัดจำ'; end if;
+    if dep.voided_at is not null then raise exception 'เงินมัดจำนี้ถูกยกเลิกแล้ว'; end if;
+    if not dep.deposit_tax_invoice then raise exception 'เงินมัดจำนี้เลือกออกใบกำกับภาษีตอนใบสุดท้าย (ไม่ต้องออกใบกำกับภาษีค่ามัดจำ)'; end if;
+    select x.doc_id into linked from __SCHEMA__.acct_deposit_tax l join __SCHEMA__.acct_documents x on x.garage_id = l.garage_id and x.doc_id = l.doc_id
+     where l.garage_id = g and l.payment_id = dep_id and x.status = 'issued';
+    if linked is not null then raise exception 'เงินมัดจำนี้ออกใบกำกับภาษีแล้ว'; end if;
+    if job_ref = '' then job_ref := dep.job_ref; end if;
+    p := p || jsonb_build_object('lines', jsonb_build_array(jsonb_build_object('kind', 'other', 'name',
+           'เงินมัดจำ' || coalesce(' ใบงาน ' || (select j.job_no from __SCHEMA__.jobs j where j.garage_id = g and dep.job_ref <> '' and (j.legacy_id = dep.job_ref or j.job_id::text = dep.job_ref) limit 1), ''),
+           'qty', 1, 'unitPrice', dep.settle_amount)), 'discount', 0);
+    incl := true;
+    if party_id is null and coalesce(p->'buyer', 'null'::jsonb) = 'null'::jsonb and dep.payer_name <> '' then
+      p := p || jsonb_build_object('buyer', jsonb_build_object('name', dep.payer_name, 'kind', dep.party_kind));
+    end if;
   end if;
   seller := jsonb_build_object('name', coalesce(nullif(s->>'legalName', ''), s->>'garageName'), 'address', coalesce(nullif(s->>'address', ''), s->>'garageAddress'),
                                'taxId', s->>'taxId', 'branchKind', s->>'branchKind', 'branchNo', s->>'branchNo',
@@ -2823,6 +2865,9 @@ begin
     if t in ('credit_note','debit_note') and refd.doc_type not in ('tax_invoice','tax_invoice_abb') then
       raise exception 'ใบลดหนี้/ใบเพิ่มหนี้ต้องอ้างอิงใบกำกับภาษี';
     end if;
+    if t = 'credit_note' and refd.doc_type = 'tax_invoice_abb' then
+      raise exception 'ออกใบลดหนี้อ้างอิงใบกำกับภาษีอย่างย่อไม่ได้ (เจ้าของกำหนด: ไม่ต้องรองรับ)';
+    end if;
     if t in ('invoice','tax_invoice','tax_invoice_abb','receipt') and refd.doc_type not in ('quotation','invoice','tax_invoice','tax_invoice_abb') then
       raise exception 'อ้างอิงเอกสารประเภทนี้ไม่ได้';
     end if;
@@ -2835,6 +2880,7 @@ begin
   end if;
   if t in ('credit_note','debit_note') and reason = '' then raise exception 'ใส่เหตุผลการลดหนี้/เพิ่มหนี้'; end if;
   root := case
+    when dep_id is not null then new_id
     when t in ('quotation') then new_id
     when ref_id is null then new_id
     when refd.doc_type = 'quotation' then new_id
@@ -2866,7 +2912,7 @@ begin
   if due is not null and due < d then raise exception 'วันครบกำหนดต้องไม่ก่อนวันที่เอกสาร'; end if;
 
   -- ใบงาน (สำเนาข้อมูลรถ ณ วันออก)
-  if job_ref <> '' then
+  if job_ref <> '' and not (dep_id is not null and not exists (select 1 from __SCHEMA__.jobs j where j.garage_id = g and (j.legacy_id = job_ref or j.job_id::text = job_ref))) then
     select * into jb from __SCHEMA__.jobs j where j.garage_id = g and (j.legacy_id = job_ref or j.job_id::text = job_ref) limit 1;
     if not found then raise exception 'ไม่พบใบงาน'; end if;
     select * into v from __SCHEMA__.vehicles where garage_id = g and vehicle_id = jb.vehicle_id;
@@ -2909,7 +2955,8 @@ begin
   content := jsonb_build_object('docType', t, 'docNo', dno, 'issueDate', d, 'dueDate', due, 'seller', seller, 'buyer', buyer, 'vehicle', vehicle,
     'jobNo', job_no, 'lines', tot->'lines', 'discount', tot->'discount', 'base', tot->'base', 'vat', tot->'vat', 'total', tot->'total',
     'vatRate', case when vat_on then rate else 0 end, 'pricesIncludeVat', incl, 'refDoc', refj, 'reason', reason, 'warranty', warranty,
-    'note', btrim(coalesce(p->>'note', '')), 'combinedReceipt', coalesce((p->>'combinedReceipt')::boolean, false));
+    'note', btrim(coalesce(p->>'note', '')), 'combinedReceipt', coalesce((p->>'combinedReceipt')::boolean, false),
+    'depositTaxInvoice', dep_id is not null);
   insert into __SCHEMA__.acct_documents (garage_id, doc_id, doc_type, doc_no, period_key, seq, issue_date, due_date, job_ref, job_no, party_id, party_kind,
          buyer, seller, vehicle, lines, ref_doc_id, ref_doc, root_doc_id, vat_registered, prices_include_vat, vat_rate,
          sum_labor, sum_parts, sum_other, discount, base_amount, vat_amount, total, combined_receipt, warranty, reason, note, content_hash,
@@ -2920,8 +2967,28 @@ begin
           t in ('tax_invoice','tax_invoice_abb') and coalesce((p->>'combinedReceipt')::boolean, false), warranty, reason,
           btrim(coalesce(p->>'note', '')), __SCHEMA__._acct_sha(content), __SCHEMA__.current_user_id(), __SCHEMA__._acct_me_email())
   returning * into doc;
+  if dep_id is not null then
+    insert into __SCHEMA__.acct_deposit_tax (garage_id, payment_id, doc_id) values (g, dep_id, new_id)
+    on conflict (garage_id, payment_id) do update set doc_id = excluded.doc_id, created_at = now();
+  end if;
   return __SCHEMA__._acct_doc_json(doc);
 end $$;
+
+-- ใบกำกับภาษีค่ามัดจำที่ตัดออกจากใบกำกับภาษีใบสุดท้าย d (กัน VAT ซ้ำ):
+--   เงินมัดจำถูกตัดเข้าเอกสารหลักของ d แล้ว หรือ (ยังไม่ตัด และเป็นใบงานเดียวกัน)
+create or replace function __SCHEMA__._acct_deposit_offsets(g uuid, d __SCHEMA__.acct_documents) returns jsonb
+language sql stable security definer set search_path = pg_catalog, __SCHEMA__ as $$
+  select case when d.doc_type in ('tax_invoice','tax_invoice_abb')
+               and not exists (select 1 from __SCHEMA__.acct_deposit_tax l0 where l0.garage_id = g and l0.doc_id = d.doc_id) then
+    coalesce((select jsonb_agg(jsonb_build_object('paymentId', p.payment_id, 'docId', x.doc_id, 'docNo', x.doc_no, 'issueDate', x.issue_date,
+                                                 'base', x.base_amount, 'vat', x.vat_amount, 'total', x.total) order by x.issue_date, x.doc_no)
+      from __SCHEMA__.acct_deposit_tax l
+      join __SCHEMA__.acct_payments p on p.garage_id = l.garage_id and p.payment_id = l.payment_id
+      join __SCHEMA__.acct_documents x on x.garage_id = l.garage_id and x.doc_id = l.doc_id
+     where l.garage_id = g and p.voided_at is null and x.status = 'issued' and x.doc_id <> d.doc_id
+       and (p.root_doc_id = d.root_doc_id or (p.root_doc_id is null and p.job_ref <> '' and p.job_ref = d.job_ref))), '[]'::jsonb)
+  else '[]'::jsonb end
+$$;
 
 create or replace function __SCHEMA__.app_acct_cancel(p_doc uuid, p_reason text) returns jsonb
 language plpgsql security definer set search_path = pg_catalog, __SCHEMA__ as $$
@@ -2936,6 +3003,21 @@ begin
   end if;
   if exists (select 1 from __SCHEMA__.acct_documents where garage_id = g and ref_doc_id = p_doc and status = 'issued') then
     raise exception 'มีเอกสารอื่นอ้างอิงเอกสารนี้ (เช่น ใบลดหนี้/ใบเสร็จ) — ยกเลิกเอกสารนั้นก่อน';
+  end if;
+  if exists (select 1 from __SCHEMA__.acct_deposit_tax l where l.garage_id = g and l.doc_id = p_doc) then
+    if exists (select 1 from __SCHEMA__.acct_deposit_tax l join __SCHEMA__.acct_payments p on p.garage_id = l.garage_id and p.payment_id = l.payment_id
+                where l.garage_id = g and l.doc_id = p_doc and p.voided_at is null) then
+      raise exception 'ใบกำกับภาษีค่ามัดจำ — ยกเลิกรายการรับเงินมัดจำก่อน';
+    end if;
+  elsif exists (
+    select 1 from __SCHEMA__.acct_deposit_tax l
+      join __SCHEMA__.acct_payments p on p.garage_id = l.garage_id and p.payment_id = l.payment_id
+      join __SCHEMA__.acct_documents x on x.garage_id = l.garage_id and x.doc_id = l.doc_id
+     where l.garage_id = g and p.voided_at is null and x.status = 'issued' and x.doc_id <> doc.doc_id
+       and ((doc.doc_type in ('tax_invoice','tax_invoice_abb')
+             and (p.root_doc_id = doc.root_doc_id or (p.root_doc_id is null and p.job_ref <> '' and p.job_ref = doc.job_ref)))
+         or (doc.doc_type = 'invoice' and p.root_doc_id = doc.doc_id))) then
+    raise exception 'มีใบกำกับภาษีค่ามัดจำที่ตัดยอดกับเอกสารนี้ — ยกเลิกใบกำกับภาษีค่ามัดจำก่อน';
   end if;
   update __SCHEMA__.acct_documents set status = 'cancelled', cancelled_at = now(), cancelled_by_email = __SCHEMA__._acct_me_email(),
          cancel_reason = left(btrim(p_reason), 500)
@@ -3032,6 +3114,10 @@ language plpgsql security definer set search_path = pg_catalog, __SCHEMA__ as $$
 declare g uuid := __SCHEMA__._acct_guard('issue'); r __SCHEMA__.acct_payments;
 begin
   if btrim(coalesce(p_reason, '')) = '' then raise exception 'ใส่เหตุผลการยกเลิก'; end if;
+  if exists (select 1 from __SCHEMA__.acct_deposit_tax l join __SCHEMA__.acct_documents x on x.garage_id = l.garage_id and x.doc_id = l.doc_id
+              where l.garage_id = g and l.payment_id = p_payment and x.status = 'issued') then
+    raise exception 'เงินมัดจำนี้ออกใบกำกับภาษีค่ามัดจำแล้ว — ยกเลิกใบกำกับภาษีค่ามัดจำก่อน';
+  end if;
   update __SCHEMA__.acct_payments set voided_at = now(), voided_by_email = __SCHEMA__._acct_me_email(), void_reason = left(btrim(p_reason), 500)
    where garage_id = g and payment_id = p_payment and voided_at is null returning * into r;
   if not found then raise exception 'ไม่พบรายการ หรือยกเลิกไปแล้ว'; end if;
@@ -3083,7 +3169,7 @@ begin
              'outstanding', (b->>'total')::numeric + (b->>'debited')::numeric - (b->>'credited')::numeric - (b->>'settled')::numeric,
              'days', asof - coalesce(d.due_date, d.issue_date)) as rr
       from __SCHEMA__.acct_documents d cross join lateral (select __SCHEMA__._acct_balance(g, d.doc_id) as b) bb
-     where d.garage_id = g and d.status = 'issued' and d.root_doc_id = d.doc_id and d.doc_type in ('invoice','tax_invoice','tax_invoice_abb')
+     where d.garage_id = g and d.status = 'issued' and __SCHEMA__._acct_is_receivable(d)
        and d.issue_date <= asof) q
     where (rr->>'outstanding')::numeric > 0), '[]'::jsonb);
 end $$;
@@ -3094,6 +3180,7 @@ language sql stable set search_path = pg_catalog, __SCHEMA__ as $$
   select jsonb_build_object('purchaseId', r.purchase_id, 'supplierName', r.supplier_name, 'supplierTaxId', r.supplier_tax_id,
     'supplierBranch', r.supplier_branch, 'invoiceNo', r.invoice_no, 'invoiceDate', r.invoice_date, 'claimPeriod', r.claim_period,
     'description', r.description, 'base', r.base_amount, 'vat', r.vat_amount, 'total', r.total, 'createdByEmail', r.created_by_email,
+    'lateClaim', ((substr(r.claim_period, 1, 4)::int * 12 + substr(r.claim_period, 6, 2)::int) - (extract(year from r.invoice_date)::int * 12 + extract(month from r.invoice_date)::int)) > 6,
     'createdAt', __SCHEMA__._iso(r.created_at), 'voidedAt', __SCHEMA__._iso(r.voided_at), 'voidReason', r.void_reason)
 $$;
 
@@ -3111,14 +3198,15 @@ begin
   if base < 0 or vat < 0 then raise exception 'ใส่มูลค่าก่อน VAT และ VAT'; end if;
   if per !~ '^[0-9]{4}-(0[1-9]|1[0-2])$' then raise exception 'งวดภาษีต้องเป็น YYYY-MM'; end if;
   months := (substr(per, 1, 4)::int * 12 + substr(per, 6, 2)::int) - (extract(year from idate)::int * 12 + extract(month from idate)::int);
-  if months < 0 or months > 6 then raise exception 'ขอใช้ภาษีซื้อได้ในเดือนที่ออกใบกำกับ หรือภายใน 6 เดือนถัดไปเท่านั้น'; end if;
+  if months < 0 then raise exception 'งวดที่ขอใช้ภาษีซื้อต้องไม่ก่อนเดือนของใบกำกับภาษี'; end if;
+  -- เกิน 6 เดือน: บันทึกได้ แต่เตือน (เจ้าของกำหนด 12 ธ.ค. 2026) — ธง lateClaim ในผลลัพธ์/รายการ
   insert into __SCHEMA__.acct_purchases (garage_id, supplier_name, supplier_tax_id, supplier_branch, invoice_no, invoice_date, claim_period, description,
          base_amount, vat_amount, total, created_by, created_by_email)
   values (g, btrim(p->>'supplierName'), __SCHEMA__._acct_check_tax_id(p->>'supplierTaxId', 'ผู้ขาย'), left(btrim(coalesce(p->>'supplierBranch', '')), 40),
           btrim(p->>'invoiceNo'), idate, per, left(btrim(coalesce(p->>'description', '')), 500), base, vat, base + vat,
           __SCHEMA__.current_user_id(), __SCHEMA__._acct_me_email())
   returning * into r;
-  return __SCHEMA__._acct_purchase_json(r);
+  return __SCHEMA__._acct_purchase_json(r) || jsonb_build_object('lateClaim', months > 6);
 exception when unique_violation then
   raise exception 'ใบกำกับภาษีซื้อเลขนี้ของผู้ขายรายนี้บันทึกไว้แล้ว';
 end $$;
@@ -3634,7 +3722,7 @@ revoke insert, update, delete on __SCHEMA__.platform_admins from authenticated;
 revoke insert, update, delete on __SCHEMA__.platform_audit, __SCHEMA__.platform_snapshots from authenticated;
 revoke update on __SCHEMA__.app_users from authenticated;
 revoke insert, update, delete on __SCHEMA__.acct_settings, __SCHEMA__.acct_parties, __SCHEMA__.acct_counters, __SCHEMA__.acct_documents,
-  __SCHEMA__.acct_payments, __SCHEMA__.acct_purchases, __SCHEMA__.acct_signatures from authenticated;
+  __SCHEMA__.acct_payments, __SCHEMA__.acct_purchases, __SCHEMA__.acct_signatures, __SCHEMA__.acct_deposit_tax from authenticated;
 grant update (display_name) on __SCHEMA__.app_users to authenticated;
 grant usage on all sequences in schema __SCHEMA__ to service_role;
 grant execute on function __SCHEMA__.current_user_id(), __SCHEMA__.active_garage_id(), __SCHEMA__.has_access(uuid, uuid, text[]),

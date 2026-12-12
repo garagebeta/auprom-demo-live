@@ -53,8 +53,10 @@ export function salesVatReport(docs: AcctDoc[], period: string): { rows: SalesVa
   const rows = list.map((d, i) => {
     const sign = d.docType === "credit_note" ? -1 : 1;
     const live = d.status === "issued";
-    const rb = live ? sign * d.base : 0;
-    const rv = live ? sign * d.vat : 0;
+    // ใบกำกับภาษีใบสุดท้าย: ตัดส่วนมัดจำที่ออกใบกำกับภาษีค่ามัดจำไปแล้วออก (กัน VAT ซ้ำ)
+    const offs = live && d.docType !== "credit_note" && d.docType !== "debit_note" ? (d.depositOffsets ?? []) : [];
+    const rb = live ? sign * (d.base - offs.reduce((a, o) => a + o.base, 0)) : 0;
+    const rv = live ? sign * (d.vat - offs.reduce((a, o) => a + o.vat, 0)) : 0;
     base += rb;
     vat += rv;
     const note = [
@@ -62,6 +64,8 @@ export function salesVatReport(docs: AcctDoc[], period: string): { rows: SalesVa
       d.docType === "credit_note" ? `ใบลดหนี้ อ้าง ${d.refDoc.docNo ?? ""}` : "",
       d.docType === "debit_note" ? `ใบเพิ่มหนี้ อ้าง ${d.refDoc.docNo ?? ""}` : "",
       d.docType === "tax_invoice_abb" ? "อย่างย่อ" : "",
+      d.depositTaxInvoice ? "ใบกำกับภาษีค่ามัดจำ" : "",
+      ...offs.map((o) => `หักมัดจำที่ออกใบกำกับภาษี ${o.docNo} แล้ว (ฐาน ${o.base.toFixed(2)} VAT ${o.vat.toFixed(2)})`),
     ]
       .filter(Boolean)
       .join(" · ");
@@ -83,8 +87,18 @@ export function salesVatReport(docs: AcctDoc[], period: string): { rows: SalesVa
 }
 
 // ── รายงานภาษีซื้อ ──
-export type PurchaseVatRow = { no: number; date: string; invoiceNo: string; supplier: string; taxId: string; branch: string; base: number; vat: number; total: number; note: string };
-export function purchaseVatReport(rows: Purchase[], period: string): { rows: PurchaseVatRow[]; base: number; vat: number; total: number } {
+export type PurchaseVatRow = { no: number; date: string; invoiceNo: string; supplier: string; taxId: string; branch: string; base: number; vat: number; total: number; note: string; late: boolean };
+export const LATE_CLAIM_NOTE = "⚠ เกิน 6 เดือนนับจากเดือนของใบกำกับภาษี";
+/** จำนวนเดือนจากเดือนของใบกำกับภาษีถึงงวดที่ขอใช้ (YYYY-MM) */
+export function claimMonthGap(invoiceDate: string, claimPeriod: string): number {
+  const per = claimPeriod || invoiceDate.slice(0, 7);
+  return Number(per.slice(0, 4)) * 12 + Number(per.slice(5, 7)) - (Number(invoiceDate.slice(0, 4)) * 12 + Number(invoiceDate.slice(5, 7)));
+}
+export function isLateClaim(p: Pick<Purchase, "invoiceDate" | "claimPeriod" | "lateClaim">): boolean {
+  return p.lateClaim ?? claimMonthGap(p.invoiceDate, p.claimPeriod) > 6;
+}
+
+export function purchaseVatReport(rows: Purchase[], period: string): { rows: PurchaseVatRow[]; base: number; vat: number; total: number; lateCount: number } {
   const list = rows.filter((p) => p.claimPeriod === period && !p.voidedAt).sort((a, b) => a.invoiceDate.localeCompare(b.invoiceDate) || a.invoiceNo.localeCompare(b.invoiceNo));
   let base = 0;
   let vat = 0;
@@ -101,10 +115,11 @@ export function purchaseVatReport(rows: Purchase[], period: string): { rows: Pur
       base: round2(p.base),
       vat: round2(p.vat),
       total: round2(p.total),
-      note: p.invoiceDate.slice(0, 7) !== p.claimPeriod ? `ใบกำกับเดือน ${p.invoiceDate.slice(0, 7)}` : p.description,
+      note: [p.invoiceDate.slice(0, 7) !== p.claimPeriod ? `ใบกำกับเดือน ${p.invoiceDate.slice(0, 7)}` : p.description, isLateClaim(p) ? LATE_CLAIM_NOTE : ""].filter(Boolean).join(" · "),
+      late: isLateClaim(p),
     };
   });
-  return { rows: out, base: round2(base), vat: round2(vat), total: round2(base + vat) };
+  return { rows: out, base: round2(base), vat: round2(vat), total: round2(base + vat), lateCount: out.filter((r) => r.late).length };
 }
 
 // ── รายงานสินค้าและวัตถุดิบ (แนวมาตรา 87) ──

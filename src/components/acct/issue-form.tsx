@@ -8,9 +8,9 @@ import { Input, NativeSelect } from "@/components/ui/input";
 import { Field } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import type { AcctCtx } from "@/components/acct/ctx";
-import { acctDocumentFn, acctIssueFn } from "@/lib/acct/acct.functions";
+import { acctDocumentFn, acctIssueFn, acctPaymentsFn } from "@/lib/acct/acct.functions";
 import { errText, jobBillTargets, money } from "@/lib/acct/client";
-import { DOC_TYPE_LABEL, DOC_TYPES, isValidTaxId, LINE_KIND_LABEL, PARTY_KIND_LABEL, TAX_DOC_TYPES, type AcctDocDetail, type DocLine, type DocType, type LineKind, type PartyKind } from "@/lib/acct/types";
+import { DOC_TYPE_LABEL, DOC_TYPES, isValidTaxId, LINE_KIND_LABEL, PARTY_KIND_LABEL, TAX_DOC_TYPES, type AcctDocDetail, type AcctPayment, type DocLine, type DocType, type LineKind, type PartyKind } from "@/lib/acct/types";
 import { computeTotals } from "@/lib/acct/vat";
 import { useGarage } from "@/lib/store";
 
@@ -20,7 +20,7 @@ const emptyRow = (kind: LineKind = "labor"): Row => ({ kind, name: "", qty: "1",
 type Buyer = { kind: PartyKind; name: string; taxId: string; branchKind: "hq" | "branch"; branchNo: string; address: string; phone: string };
 const emptyBuyer: Buyer = { kind: "person", name: "", taxId: "", branchKind: "hq", branchNo: "", address: "", phone: "" };
 
-export function IssueForm({ ctx, jobId, initialType, refDocId }: { ctx: AcctCtx; jobId?: string; initialType?: DocType; refDocId?: string }) {
+export function IssueForm({ ctx, jobId, initialType, refDocId, depositId }: { ctx: AcctCtx; jobId?: string; initialType?: DocType; refDocId?: string; depositId?: string }) {
   const navigate = useNavigate();
   const jobs = useGarage((s) => s.jobs);
   const customers = useGarage((s) => s.customers);
@@ -43,6 +43,22 @@ export function IssueForm({ ctx, jobId, initialType, refDocId }: { ctx: AcctCtx;
   const [checked, setChecked] = useState<Record<string, boolean>>({});
   const [busy, setBusy] = useState(false);
 
+  const [deposit, setDeposit] = useState<AcctPayment | null>(null);
+  const [depositErr, setDepositErr] = useState("");
+  // ใบกำกับภาษีค่ามัดจำ: ยอด = เงินมัดจำ (รวม VAT) ระบบกำหนดให้ แก้ไม่ได้
+  useEffect(() => {
+    if (!depositId) return;
+    acctPaymentsFn({ data: {} })
+      .then((all) => {
+        const d = all.find((x) => x.paymentId === depositId) ?? null;
+        if (!d || d.kind !== "deposit") return setDepositErr("ไม่พบเงินมัดจำ");
+        setDeposit(d);
+        setDocType("tax_invoice");
+        if (d.jobRef) setJob(d.jobRef);
+        if (d.payerName) setBuyer((b) => ({ ...b, name: d.payerName, kind: d.partyKind }));
+      })
+      .catch((e) => setDepositErr(errText(e)));
+  }, [depositId]);
   const jobObj = jobs.find((j) => j.id === job);
   const targets = useMemo(() => (jobObj ? jobBillTargets(jobObj) : []), [jobObj]);
   const party = parties.find((p) => p.partyId === partyId);
@@ -84,15 +100,20 @@ export function IssueForm({ ctx, jobId, initialType, refDocId }: { ctx: AcctCtx;
     }
   }, [target, targets, jobObj, parties, customers, refDocId]);
 
-  const lines: DocLine[] = rows
-    .filter((r) => r.name.trim())
-    .map((r) => ({ kind: r.kind, name: r.name.trim(), qty: Number(r.qty) || 0, unit: r.unit.trim(), unitPrice: Number(r.unitPrice) || 0 }));
-  const totals = computeTotals(lines, { discount: Number(discount) || 0, vatRegistered: settings.vatRegistered, vatRate: settings.vatRate, pricesIncludeVat: settings.pricesIncludeVat });
+  const lines: DocLine[] = depositId
+    ? deposit
+      ? [{ kind: "other", name: `เงินมัดจำ${jobObj ? ` ใบงาน ${jobObj.jobNumber}` : ""}`, qty: 1, unit: "", unitPrice: deposit.settleAmount }]
+      : []
+    : rows
+        .filter((r) => r.name.trim())
+        .map((r) => ({ kind: r.kind, name: r.name.trim(), qty: Number(r.qty) || 0, unit: r.unit.trim(), unitPrice: Number(r.unitPrice) || 0 }));
+  const totals = computeTotals(lines, { discount: depositId ? 0 : Number(discount) || 0, vatRegistered: settings.vatRegistered, vatRate: settings.vatRate, pricesIncludeVat: depositId ? true : settings.pricesIncludeVat });
   const useRefBuyer = Boolean(refDoc) && !partyId;
   const buyerTaxBad = !party && !useRefBuyer && buyer.taxId.trim() !== "" && !isValidTaxId(buyer.taxId);
 
   async function submit() {
-    if (!lines.length) return toast.error("ใส่รายการอย่างน้อย 1 รายการ");
+    if (docType === "credit_note" && refDoc?.docType === "tax_invoice_abb") return toast.error("ออกใบลดหนี้อ้างอิงใบกำกับภาษีอย่างย่อไม่ได้");
+    if (!deposit && !lines.length) return toast.error("ใส่รายการอย่างน้อย 1 รายการ");
     if (buyerTaxBad) return toast.error("เลขประจำตัวผู้เสียภาษีผู้ซื้อไม่ถูกต้อง");
     setBusy(true);
     try {
@@ -101,6 +122,7 @@ export function IssueForm({ ctx, jobId, initialType, refDocId }: { ctx: AcctCtx;
           docType,
           jobRef: job || undefined,
           refDocId: refDocId || undefined,
+          depositPaymentId: deposit?.paymentId,
           partyId: partyId || undefined,
           ...(party || useRefBuyer ? {} : { buyer }),
           lines,
@@ -128,6 +150,13 @@ export function IssueForm({ ctx, jobId, initialType, refDocId }: { ctx: AcctCtx;
 
   return (
     <div className="grid gap-3" data-testid="issue-form">
+      {depositId ? (
+        <Card className="p-3 text-sm" data-testid="deposit-tax-banner">
+          {depositErr ? <span className="text-danger">{depositErr}</span> : deposit ? (
+            <>ใบกำกับภาษีค่ามัดจำ · รับมัดจำ {deposit.paidOn} · {deposit.payerName || "—"} · {money(deposit.settleAmount)} บาท (รวม VAT) · ใบกำกับภาษีใบสุดท้ายจะหักส่วนนี้ออกจากรายงานภาษีขายเพื่อไม่ให้ VAT ซ้ำ</>
+          ) : "กำลังโหลดเงินมัดจำ…"}
+        </Card>
+      ) : null}
       <Card className="grid gap-3 p-4 md:grid-cols-3">
         <Field label="ประเภทเอกสาร">
           <NativeSelect value={docType} onChange={(e) => setDocType(e.target.value as DocType)} data-testid="issue-type">
@@ -196,6 +225,10 @@ export function IssueForm({ ctx, jobId, initialType, refDocId }: { ctx: AcctCtx;
 
       <Card className="grid gap-2 p-4">
         <h2 className="font-semibold">{isNote ? (docType === "credit_note" ? "รายการที่ลดหนี้ (มูลค่าที่ลด)" : "รายการที่เพิ่มหนี้ (มูลค่าที่เพิ่ม)") : "รายการ"}</h2>
+        {depositId ? (
+          <p className="text-sm" data-testid="deposit-tax-line">{lines[0]?.name ?? "เงินมัดจำ"} · {money(deposit?.settleAmount ?? 0)} บาท (ราคารวม VAT — ระบบกำหนดตามยอดเงินมัดจำ)</p>
+        ) : (
+        <>
         <p className="text-xs text-muted">ราคาที่ใส่ = {settings.vatRegistered ? (settings.pricesIncludeVat ? "ราคารวม VAT" : "ราคาก่อน VAT") : "ราคาขาย (ไม่มี VAT)"}</p>
         {rows.map((r, i) => (
           <div key={i} className="grid grid-cols-[7rem_1fr_4.5rem_4.5rem_7rem_2.5rem] gap-2" data-testid="line-row">
@@ -213,6 +246,8 @@ export function IssueForm({ ctx, jobId, initialType, refDocId }: { ctx: AcctCtx;
           <Button type="button" size="sm" variant="ghost" onClick={() => setRows((rs) => [...rs, emptyRow("labor")])}><Plus className="size-4" /> ค่าแรง</Button>
           <Button type="button" size="sm" variant="ghost" onClick={() => setRows((rs) => [...rs, emptyRow("part")])}><Plus className="size-4" /> ค่าอะไหล่</Button>
         </div>
+        </>
+        )}
         <div className="grid gap-3 md:grid-cols-4">
           <Field label="ส่วนลดทั้งใบ"><Input value={discount} inputMode="decimal" onChange={(e) => setDiscount(e.target.value)} /></Field>
           <Field label="ครบกำหนดชำระ" hint={party?.creditDays ? `ว่าง = ${party.creditDays} วันตามเครดิต` : undefined}><Input type="date" value={dueDate} onChange={(e) => setDueDate(e.target.value)} /></Field>

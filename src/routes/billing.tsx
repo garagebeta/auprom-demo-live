@@ -27,13 +27,14 @@ const TABS = [
 ] as const;
 type Tab = (typeof TABS)[number]["id"];
 
-type Search = { tab?: Tab; job?: string; type?: DocType; ref?: string };
+type Search = { tab?: Tab; job?: string; type?: DocType; ref?: string; deposit?: string };
 export const Route = createFileRoute("/billing")({
   validateSearch: (s: Record<string, unknown>): Search => ({
     ...(typeof s.tab === "string" && TABS.some((t) => t.id === s.tab) ? { tab: s.tab as Tab } : {}),
     ...(typeof s.job === "string" && s.job ? { job: s.job } : {}),
     ...(typeof s.type === "string" && s.type ? { type: s.type as DocType } : {}),
     ...(typeof s.ref === "string" && s.ref ? { ref: s.ref } : {}),
+    ...(typeof s.deposit === "string" && s.deposit ? { deposit: s.deposit } : {}),
   }),
   component: BillingPage,
 });
@@ -98,7 +99,7 @@ function BillingBody() {
         ))}
       </div>
       {tab === "docs" ? <DocsTab ctx={ctx} onNew={(type, ref) => go("issue", { type, ref })} /> : null}
-      {tab === "issue" ? <IssueForm key={`${search.job ?? ""}|${search.type ?? ""}|${search.ref ?? ""}`} ctx={ctx} jobId={search.job} initialType={search.type} refDocId={search.ref} /> : null}
+      {tab === "issue" ? <IssueForm key={`${search.job ?? ""}|${search.type ?? ""}|${search.ref ?? ""}|${search.deposit ?? ""}`} ctx={ctx} jobId={search.job} initialType={search.type} refDocId={search.ref} depositId={search.deposit} /> : null}
       {tab === "pay" ? <PaymentsTab ctx={ctx} /> : null}
       {tab === "purchase" ? <PurchasesTab ctx={ctx} /> : null}
       {tab === "report" ? <ReportsTab ctx={ctx} /> : null}

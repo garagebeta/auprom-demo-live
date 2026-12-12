@@ -47,7 +47,8 @@ export function ReportsTab({ ctx }: { ctx: AcctCtx }) {
   };
   const inputTable: Table = {
     headers: ["ลำดับ", "วันที่", "เลขที่ใบกำกับ", "ชื่อผู้ขาย", "เลขประจำตัวผู้เสียภาษีผู้ขาย", "สถานประกอบการ", "มูลค่าสินค้า/บริการ", "ภาษีมูลค่าเพิ่ม", "รวม", "หมายเหตุ"],
-    rows: [...input.rows.map((r) => [r.no, r.date, r.invoiceNo, r.supplier, r.taxId, r.branch, r.base, r.vat, r.total, r.note]), ["", "", "", "รวม", "", "", input.base, input.vat, input.total, ""]],
+    rows: [...input.rows.map((r) => [r.no, r.date, r.invoiceNo, r.supplier, r.taxId, r.branch, r.base, r.vat, r.total, r.note]),
+      ...(input.lateCount ? [["", "", "", "", "", "", "", "", "", `⚠ ภาษีซื้อเกิน 6 เดือน ${input.lateCount} รายการ`]] : []), ["", "", "", "รวม", "", "", input.base, input.vat, input.total, ""]],
   };
   const goodsTable: Table | null = goods
     ? {
@@ -82,6 +83,7 @@ export function ReportsTab({ ctx }: { ctx: AcctCtx }) {
         <b>สรุป ภ.พ.30 (ประมาณการ)</b>
         <span>ภาษีขาย {money(sales.vat)} (มูลค่า {money(sales.base)}) · ภาษีซื้อ {money(input.vat)} (มูลค่า {money(input.base)})</span>
         <span>{net >= 0 ? `ภาษีที่ต้องชำระ ${money(net)}` : `ภาษีชำระเกิน ${money(-net)}`} บาท — ให้ผู้ทำบัญชีตรวจก่อนยื่น</span>
+        {input.lateCount ? <span className="text-danger" data-testid="vat-late-warning">⚠ มีภาษีซื้อ {input.lateCount} รายการที่งวดขอใช้เกิน 6 เดือนนับจากเดือนของใบกำกับภาษี (ดูเครื่องหมายในรายงานภาษีซื้อ)</span> : null}
       </Card>
 
       <ReportTable title={`รายงานภาษีขาย ${period}`} t={salesTable} testId="report-sales" />

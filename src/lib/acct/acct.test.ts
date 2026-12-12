@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { crc32 as zlibCrc32, inflateRawSync } from "node:zlib";
 import { computeTotals, round2, whtFor } from "./vat.ts";
 import { crc16, normalizePromptPayId, promptPayPayload } from "./promptpay.ts";
-import { agingBucket, agingSummary, goodsReport, jobMargin, purchaseVatReport, salesVatReport } from "./reports.ts";
+import { agingBucket, agingSummary, claimMonthGap, goodsReport, jobMargin, purchaseVatReport, salesVatReport } from "./reports.ts";
 import { paymentsGeneric, salesFlowAccount, salesGeneric, salesPeak, toCsv } from "./export.ts";
 import { buildXlsx, crc32 } from "./xlsx.ts";
 import { branchLabel, docTitle, isValidTaxId, type AcctDoc, type DocLine, type Receivable } from "./types.ts";
@@ -253,4 +253,27 @@ test("weighted-average cost on receipts (existing stock.ts); issues to jobs cost
   assert.equal(items[0].qty, 20);
   assert.equal(items[0].cost, round2((17 * 550 + 3 * 333.33) / 20));
   assert.equal(applyStockMove(items, moves, { kind: "out", itemId: "i1", qty: 21 }).error?.includes("ไม่พอ"), true);
+});
+
+test("deposit tax invoice: issued at deposit → final tax invoice reports only the remainder (no double VAT); issued later → full amount once", () => {
+  // ก) ออกใบกำกับภาษีตอนรับมัดจำ 1,070 (ฐาน 1,000 VAT 70) แล้วใบสุดท้าย 1,605.54 (ฐาน 1,500.50 VAT 105.04)
+  const dep = doc({ docNo: "TX2612-0010", depositTaxInvoice: true, receivable: false, base: 1000, vat: 70, total: 1070 });
+  const fin = doc({ docNo: "TX2612-0011", base: 1500.5, vat: 105.04, total: 1605.54, depositOffsets: [{ paymentId: "p", docId: "d", docNo: "TX2612-0010", issueDate: "2026-12-05", base: 1000, vat: 70, total: 1070 }] });
+  const a = salesVatReport([dep, fin], "2026-12");
+  assert.deepEqual([a.base, a.vat], [1500.5, 105.04]);
+  assert.match(a.rows.find((x) => x.docNo === "TX2612-0010")!.note, /ค่ามัดจำ/);
+  assert.match(a.rows.find((x) => x.docNo === "TX2612-0011")!.note, /หักมัดจำที่ออกใบกำกับภาษี TX2612-0010/);
+  // ข) ไม่ออกตอนมัดจำ → ใบสุดท้ายรายงานเต็มจำนวน
+  const b = salesVatReport([doc({ docNo: "TX2612-0012", base: 1500.5, vat: 105.04, total: 1605.54, depositOffsets: [] })], "2026-12");
+  assert.deepEqual([b.base, b.vat], [1500.5, 105.04]);
+});
+
+test("input VAT older than 6 months: flagged (warn), exactly 6 months not flagged", () => {
+  const p = (o: object) => ({ purchaseId: "p", supplierName: "ร้าน", supplierTaxId: "", supplierBranch: "", invoiceNo: "1", invoiceDate: "2026-05-01", claimPeriod: "2026-12", description: "", base: 100, vat: 7, total: 107, createdByEmail: "", createdAt: "", voidedAt: null, voidReason: "", ...o });
+  const r = purchaseVatReport([p({}), p({ invoiceNo: "2", invoiceDate: "2026-06-01" }), p({ invoiceNo: "3", invoiceDate: "2026-05-01", lateClaim: true })], "2026-12");
+  assert.equal(r.lateCount, 2);
+  assert.equal(r.rows.find((x) => x.invoiceNo === "2")!.late, false);
+  assert.match(r.rows.find((x) => x.invoiceNo === "1")!.note, /เกิน 6 เดือน/);
+  assert.equal(claimMonthGap("2025-12-31", "2026-06"), 6);
+  assert.equal(claimMonthGap("2025-12-01", "2026-07"), 7);
 });

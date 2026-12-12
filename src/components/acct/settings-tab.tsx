@@ -77,9 +77,9 @@ export function SettingsTab({ ctx }: { ctx: AcctCtx }) {
         <Card className="grid gap-3 p-4">
           <h2 className="font-semibold">รูปแบบเลขที่เอกสาร</h2>
           <div className="grid gap-2 md:grid-cols-3">
-            <Field label="ปี">
-              <NativeSelect value={s.docFormats.yearStyle} onChange={(e) => setS({ ...s, docFormats: { ...s.docFormats, yearStyle: e.target.value as "ce" | "be" } })}>
-                <option value="ce">ค.ศ.</option><option value="be">พ.ศ.</option>
+            <Field label="ปีในเลขที่เอกสาร">
+              <NativeSelect value={s.docFormats.yearStyle} onChange={(e) => setS({ ...s, docFormats: { ...s.docFormats, yearStyle: e.target.value as "ce" | "be" } })} data-testid="set-year-style">
+                <option value="ce">ค.ศ. (เช่น 2026 → 26)</option><option value="be">พ.ศ. (เช่น 2569 → 69)</option>
               </NativeSelect>
             </Field>
             <Field label="จำนวนหลักเลขรัน"><Input value={String(s.docFormats.width)} inputMode="numeric" onChange={(e) => setS({ ...s, docFormats: { ...s.docFormats, width: Number(e.target.value) || 4 } })} /></Field>
@@ -94,7 +94,16 @@ export function SettingsTab({ ctx }: { ctx: AcctCtx }) {
               <span className="font-mono text-muted">{sample(t)}</span>
             </div>
           ))}
+          <div className="rounded-md bg-surface-2 p-3 text-sm" data-testid="set-number-preview">
+            <b>ตัวอย่างเลขถัดไป (เลขรัน 0001):</b>{" "}
+            {DOC_TYPES.map((t) => `${DOC_TYPE_LABEL[t]} ${sample(t)}`).join(" · ")}
+          </div>
           <p className="text-xs text-muted">เปลี่ยนรูปแบบได้ แต่เอกสารที่ออกแล้วใช้เลขเดิม · เลขรันแยกต่ออู่/ประเภท/งวด ไม่ข้ามไม่ซ้ำ</p>
+          <p className="text-xs text-muted">
+            เปลี่ยนปี ค.ศ./พ.ศ. กลางเดือน: เลขใหม่ใช้ปีแบบใหม่ (เช่น TX2612-0005 → TX6912-0001) ชุดเลขของปีแบบใหม่เริ่มที่ 0001
+            แต่ไม่ซ้ำกับเลขเดิมเพราะตัวเลขปีต่างกัน · ถ้าเปลี่ยนกลับ ชุดเลขเดิมจะวิ่งต่อจากเลขล่าสุด · ระบบกันเลขซ้ำในฐานข้อมูล
+            (ถ้าตั้งงวดเป็น "รันต่อเนื่อง" เลขไม่มีปี จึงวิ่งต่อเนื่องตามเดิม)
+          </p>
         </Card>
       </fieldset>
       {!ro ? <Button type="button" className="justify-self-end" disabled={busy || taxBad || ppBad} onClick={() => void save()} data-testid="set-save">บันทึกตั้งค่าภาษี</Button> : null}
