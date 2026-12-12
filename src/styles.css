@@ -920,6 +920,53 @@
   color: var(--color-primary);
 }
 
+.finance-slot {
+  position: relative;
+  display: flex;
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.finance-slot .dock-item {
+  width: 100%;
+}
+
+.finance-menu {
+  position: absolute;
+  bottom: calc(100% + 0.45rem);
+  left: 50%;
+  z-index: 2;
+  display: grid;
+  min-width: 11.5rem;
+  translate: -50% 0;
+  padding: 0.35rem;
+  border-radius: 0.9rem;
+  background: var(--color-surface);
+  color: var(--color-foreground);
+  box-shadow: var(--shadow-border);
+}
+
+.finance-menu a {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 2.75rem;
+  padding: 0 0.75rem;
+  border-radius: 0.7rem;
+  font-size: 0.875rem;
+  font-weight: 650;
+}
+
+.finance-menu a:hover,
+.finance-menu a:focus-visible {
+  background: var(--color-surface-2);
+}
+
+.finance-menu a[aria-current="page"] {
+  background: var(--color-primary);
+  color: var(--color-primary-foreground);
+}
+
 .dock-tip {
   position: absolute;
   bottom: calc(100% + 0.35rem);
@@ -980,7 +1027,8 @@
   .dock-item,
   .dock-indicator,
   .dock-tip,
-  .head-icon {
+  .head-icon,
+  .finance-menu {
     transition: none;
   }
 }

@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { ResolvedImage } from "@/components/resolved-image";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { Card } from "@/components/ui/card";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { PhotoLightbox, openStoredInNewTab } from "@/components/photo-lightbox";
@@ -158,6 +159,14 @@ export function JobDocs({
     }
   }
 
+  function renameAt(index: number, name: string) {
+    const trimmed = name.trim();
+    const currentDoc = all[index];
+    if (!currentDoc || !trimmed || trimmed === currentDoc.name) return;
+    onChange(all.map((doc, i) => (i === index ? { ...doc, name: trimmed } : doc)));
+    toast.success("แก้ชื่อเอกสารแล้ว");
+  }
+
   function removeAt(index: number) {
     const next = all.filter((_, i) => i !== index);
     onChange(next);
@@ -303,6 +312,7 @@ export function JobDocs({
               ถัดไป
               <ChevronRight className="size-3.5" />
             </Button>
+            <NameField name={current.name} onSave={(name) => renameAt(open, name)} />
             <Button type="button" size="sm" variant="ghost" className="text-danger" onClick={() => removeAt(open)}>
               ลบรูปนี้
             </Button>
@@ -314,6 +324,7 @@ export function JobDocs({
           {current && open != null && !isImageDoc(current) ? (
             <div className="grid gap-3">
               <p className="rounded-lg bg-surface-2 px-3 py-8 text-center text-sm">{current.name}</p>
+              <NameField name={current.name} onSave={(name) => renameAt(open, name)} />
               <div className="flex flex-wrap gap-2">
                 <Button
                   type="button"
@@ -342,5 +353,22 @@ export function JobDocs({
         />
       </label>
     </Card>
+  );
+}
+
+function NameField({ name, onSave }: { name: string; onSave: (name: string) => void }) {
+  const [text, setText] = useState(name);
+  useEffect(() => setText(name), [name]);
+  return (
+    <form
+      className="flex min-w-0 flex-1 items-center gap-2"
+      onSubmit={(event) => {
+        event.preventDefault();
+        onSave(text);
+      }}
+    >
+      <Input value={text} onChange={(event) => setText(event.target.value)} aria-label="ชื่อเอกสาร" />
+      <Button type="submit" size="sm" variant="secondary">แก้ชื่อ</Button>
+    </form>
   );
 }

@@ -21,6 +21,7 @@ import {
   scopeOwnerToGarage,
   stockAccess,
   acctAccess,
+  booksAccess,
   storageFolderFor,
   type TenantDirectory,
 } from "@/lib/tenant/tenant";
@@ -379,6 +380,7 @@ export function accessOf(owner: ShopOwner) {
     garageId: owner.garageId ?? null,
     stockRead: a.read,
     stockWrite: a.write,
+    booksRead: booksAccess(owner.tenant ?? null, owner.garageId),
     ...acctFlags(owner),
   };
 }

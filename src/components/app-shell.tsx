@@ -1,4 +1,4 @@
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useRouterState } from "@tanstack/react-router";
 import {
   CalendarClock,
@@ -16,7 +16,9 @@ import {
   ReceiptText,
   History,
   Building2,
+  Wallet,
 } from "lucide-react";
+import type { GarageAccess } from "@/lib/access";
 import { cn } from "@/lib/utils";
 import { useGarage } from "@/lib/store";
 import { useCurrentUser } from "@/lib/auth/use-current-user";
@@ -29,28 +31,108 @@ import { LocalPhotoBadge, OwnerShopReport } from "@/components/shop-notices";
 import { recordAccessFn, loadDeviceSeatFn, saveDeviceSeatFn } from "@/lib/device-seats";
 import { clearDeviceLabel, deviceClientId, deviceDisplayName, markDeviceSeatChecked, readDeviceLabel, saveDeviceLabel, subscribeDeviceLabel } from "@/lib/device-label";
 
-const SIDE_NAV: Array<{
-  to: "/" | "/board" | "/intake" | "/queue" | "/albums" | "/sheet" | "/reports" | "/history" | "/accounts" | "/billing" | "/stock";
+type DockLink = {
+  kind: "link";
+  to: "/" | "/board" | "/intake" | "/queue" | "/albums" | "/sheet" | "/reports" | "/history" | "/stock";
   label: string;
   short: string;
   icon: typeof LayoutDashboard;
   primary?: boolean;
-}> = [
-  { to: "/", label: "หน้าหลัก", short: "หน้าหลัก", icon: LayoutDashboard },
-  { to: "/board", label: "งานซ่อม", short: "งานซ่อม", icon: ClipboardList },
-  { to: "/queue", label: "นัดคิว", short: "นัดคิว", icon: CalendarClock },
-  { to: "/albums", label: "อัลบั้ม", short: "อัลบั้ม", icon: Images },
-  { to: "/intake", label: "รับรถ", short: "รับรถ", icon: Plus, primary: true },
-  { to: "/sheet", label: "ชีต", short: "ชีต", icon: SheetIcon },
-  { to: "/reports", label: "รายงาน", short: "รายงาน", icon: BarChart3 },
-  { to: "/history", label: "ประวัติการแก้ไข", short: "ประวัติ", icon: History },
-  { to: "/accounts", label: "บัญชี", short: "บัญชี", icon: BookOpen },
-  { to: "/billing", label: "เอกสารขาย-ภาษี", short: "ภาษี", icon: ReceiptText },
-  { to: "/stock", label: "ตัดสต็อก-อะไหล่", short: "สต็อก", icon: Package },
+};
+type DockItem = DockLink | { kind: "finance" };
+
+const SIDE_NAV: DockItem[] = [
+  { kind: "link", to: "/", label: "หน้าหลัก", short: "หน้าหลัก", icon: LayoutDashboard },
+  { kind: "link", to: "/board", label: "งานซ่อม", short: "งานซ่อม", icon: ClipboardList },
+  { kind: "link", to: "/queue", label: "นัดคิว", short: "นัดคิว", icon: CalendarClock },
+  { kind: "link", to: "/albums", label: "อัลบั้ม", short: "อัลบั้ม", icon: Images },
+  { kind: "link", to: "/intake", label: "รับรถ", short: "รับรถ", icon: Plus, primary: true },
+  { kind: "link", to: "/sheet", label: "ชีต", short: "ชีต", icon: SheetIcon },
+  { kind: "link", to: "/reports", label: "รายงาน", short: "รายงาน", icon: BarChart3 },
+  { kind: "link", to: "/history", label: "ประวัติการแก้ไข", short: "ประวัติ", icon: History },
+  { kind: "finance" },
+  { kind: "link", to: "/stock", label: "ตัดสต็อก-อะไหล่", short: "สต็อก", icon: Package },
 ];
+
+function seesBooks(access: GarageAccess): boolean {
+  return access.tenant ? access.booksRead === true : true;
+}
 
 function navActive(to: string, pathname: string): boolean {
   return to === "/" ? pathname === "/" : pathname === to || pathname.startsWith(`${to}/`);
+}
+
+function slotActive(item: DockItem, pathname: string): boolean {
+  if (item.kind === "finance") return navActive("/accounts", pathname) || navActive("/billing", pathname);
+  return navActive(item.to, pathname);
+}
+
+function FinanceDock({
+  active,
+  pathname,
+  showBooks,
+  showTax,
+}: {
+  active: boolean;
+  pathname: string;
+  showBooks: boolean;
+  showTax: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    setOpen(false);
+  }, [pathname]);
+  useEffect(() => {
+    if (!open) return;
+    const onPointer = (event: PointerEvent) => {
+      if (!box.current?.contains(event.target as Node)) setOpen(false);
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setOpen(false);
+    };
+    document.addEventListener("pointerdown", onPointer);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("pointerdown", onPointer);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+  const booksOn = navActive("/accounts", pathname);
+  const taxOn = navActive("/billing", pathname);
+  return (
+    <div ref={box} className="finance-slot">
+      <button
+        type="button"
+        className={cn("dock-item", active && "is-active")}
+        aria-label="การเงิน"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={() => setOpen((value) => !value)}
+      >
+        <span className="dock-icon">
+          <Wallet />
+        </span>
+        <span className="dock-label">การเงิน</span>
+      </button>
+      {open ? (
+        <div className="finance-menu" role="menu" aria-label="เลือกงานการเงิน">
+          {showBooks ? (
+            <Link role="menuitem" to="/accounts" aria-current={booksOn ? "page" : undefined} onClick={() => setOpen(false)}>
+              <BookOpen className="size-4" />
+              บัญชี
+            </Link>
+          ) : null}
+          {showTax ? (
+            <Link role="menuitem" to="/billing" aria-current={taxOn ? "page" : undefined} onClick={() => setOpen(false)}>
+              <ReceiptText className="size-4" />
+              เอกสารภาษี
+            </Link>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  );
 }
 
 function LogoMark({ className }: { className?: string }) {
@@ -104,8 +186,14 @@ export function AppShell({ children }: { children: ReactNode }) {
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const access = useGarage((s) => s.access);
   // ช่าง/ผู้รับเหมา (ไม่มีสิทธิ์อ่านสต็อก) ไม่เห็นเมนูสต็อกเลย
-  // เอกสารขาย-ภาษี: เฉพาะโหมดหลายอู่และบทบาทที่เห็นเงิน
-  const nav = SIDE_NAV.filter((item) => (item.to !== "/stock" || access.stockRead) && (item.to !== "/billing" || access.acctRead));
+  // การเงิน: เลือกบัญชี (เจ้าของ/ผู้จัดการ/บัญชี) หรือเอกสารภาษี (บทบาทที่เห็นเงิน) คนละหน้า
+  const showBooks = seesBooks(access);
+  const showTax = access.acctRead === true;
+  const nav = SIDE_NAV.filter((item) => {
+    if (item.kind === "finance") return showBooks || showTax;
+    if (item.to === "/stock") return access.stockRead;
+    return true;
+  });
   const shop = useGarage((s) => s.shop);
   const cloudNote = useGarage((s) => s.cloudNote);
   const user = useCurrentUser();
@@ -230,12 +318,19 @@ export function AppShell({ children }: { children: ReactNode }) {
             className="dock-indicator"
             style={{
               width: `calc((100% - 0.56rem) / ${nav.length})`,
-              transform: `translateX(${Math.max(0, nav.findIndex((item) => navActive(item.to, pathname))) * 100}%)`,
+              transform: `translateX(${Math.max(0, nav.findIndex((item) => slotActive(item, pathname))) * 100}%)`,
             }}
           />
           <ul className="dock-row">
             {nav.map((item) => {
-              const active = navActive(item.to, pathname);
+              const active = slotActive(item, pathname);
+              if (item.kind === "finance") {
+                return (
+                  <li key="finance" className="contents">
+                    <FinanceDock active={active} pathname={pathname} showBooks={showBooks} showTax={showTax} />
+                  </li>
+                );
+              }
               const Icon = item.icon;
               return (
                 <li key={item.to} className="contents">

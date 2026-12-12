@@ -56,9 +56,12 @@ function DaysField({ value, onChange }: { value: number; onChange: (n: number) =
 export function PartsCost({
   job,
   onChange,
+  showCost = true,
 }: {
   job: Job;
   onChange: (patch: Partial<Job>) => void;
+  /** ปิดแล้วไม่แสดงคอลัมน์อู่ซื้อและกำไร */
+  showCost?: boolean;
 }) {
   const cash = job.jobType === "cash";
   const stored = job.partLines ?? (cash ? [] : partLinesFromLegacy(job.damages, job.costParts || 0, job.costPartsManual === true));
@@ -119,11 +122,13 @@ export function PartsCost({
     <Card className="grid min-w-0 gap-3 p-4">
       <div className="flex flex-wrap items-end justify-between gap-2">
         <div>
-          <h3 className="font-display font-semibold">{cash ? "รายการและราคา" : "ต้นทุนอะไหล่"}</h3>
+          <h3 className="font-display font-semibold">{cash ? "รายการและราคา" : showCost ? "ต้นทุนอะไหล่" : "รายการอะไหล่"}</h3>
           <p className="text-sm text-muted">
             {cash
               ? "รายการจากความเสียหายมาให้อัตโนมัติ ใส่ราคาได้เลย ไม่ต้องพิมพ์ชื่อซ้ำ ใบแจ้งหนี้แยกค่าแรงซ้าย อะไหล่ขวา"
-              : "พิมพ์รายการและราคาในตาราง กำไรคิดจากประกันอนุมัติลบอู่ซื้อ"}
+              : showCost
+                ? "พิมพ์รายการและราคาในตาราง กำไรคิดจากประกันอนุมัติลบอู่ซื้อ"
+                : "พิมพ์รายการและยอดที่ประกันอนุมัติ"}
           </p>
           {cash ? (
             <p className="mt-1 flex flex-wrap gap-3 text-xs">
@@ -144,8 +149,8 @@ export function PartsCost({
             <col />
             {cash ? <col className="c-kind" /> : null}
             <col className="c-money" />
-            <col className="c-money" />
-            <col className="c-profit" />
+            {showCost ? <col className="c-money" /> : null}
+            {showCost ? <col className="c-profit" /> : null}
             <col className="c-act" />
           </colgroup>
           <thead>
@@ -154,15 +159,15 @@ export function PartsCost({
               <th>รายการ{cash ? "" : "อะไหล่"}</th>
               {cash ? <th>ประเภท</th> : null}
               <th>{cash ? "ราคาลูกค้า" : "ประกันอนุมัติ"}</th>
-              <th>อู่ซื้อ{cash ? "" : "อะไหล่"}</th>
-              <th>กำไร</th>
+              {showCost ? <th>อู่ซื้อ{cash ? "" : "อะไหล่"}</th> : null}
+              {showCost ? <th>กำไร</th> : null}
               <th />
             </tr>
           </thead>
           <tbody>
             {lines.length === 0 ? (
               <tr>
-                <td colSpan={cash ? 7 : 6} className="text-muted">
+                <td colSpan={(cash ? 5 : 4) + (showCost ? 2 : 0)} className="text-muted">
                   ยังไม่มีรายการ {cash ? "เพิ่มที่ตารางความเสียหาย หรือกดเพิ่มรายการ" : "กดเพิ่มรายการแล้วพิมพ์ชื่อกับราคา"}
                 </td>
               </tr>
@@ -198,10 +203,12 @@ export function PartsCost({
                       </td>
                     ) : null}
                     <td>{moneyInput(line.approved, (approvedAmount) => patchLine(line.id, { approved: approvedAmount }))}</td>
-                    <td>{moneyInput(line.bought, (boughtAmount) => patchLine(line.id, { bought: boughtAmount }))}</td>
+                    {showCost ? <td>{moneyInput(line.bought, (boughtAmount) => patchLine(line.id, { bought: boughtAmount }))}</td> : null}
+                    {showCost ? (
                     <td className={cn("tabular font-semibold", rowProfit > 0 ? "text-ok" : rowProfit < 0 ? "text-danger" : "text-muted")}>
                       {baht(rowProfit)}
                     </td>
+                    ) : null}
                     <td>
                       <Button type="button" size="icon-sm" variant="ghost" aria-label="ลบรายการ" onClick={() => removeLine(line.id)}>
                         <Trash2 className="size-4" />
@@ -218,8 +225,8 @@ export function PartsCost({
               <td>รวม</td>
               {cash ? <td /> : null}
               <td className="tabular">{baht(approved)}</td>
-              <td className="tabular">{baht(bought)}</td>
-              <td className={cn("tabular", profit > 0 ? "text-ok" : profit < 0 ? "text-danger" : "")}>{baht(profit)}</td>
+              {showCost ? <td className="tabular">{baht(bought)}</td> : null}
+              {showCost ? <td className={cn("tabular", profit > 0 ? "text-ok" : profit < 0 ? "text-danger" : "")}>{baht(profit)}</td> : null}
               <td />
             </tr>
           </tfoot>
@@ -232,9 +239,11 @@ export function PartsCost({
 export function CashWork({
   job,
   onChange,
+  showCost = true,
 }: {
   job: Job;
   onChange: (patch: Partial<Job>) => void;
+  showCost?: boolean;
 }) {
   const lines = job.cashLines ?? [];
   const bought = partBoughtTotal(lines);
@@ -256,7 +265,7 @@ export function CashWork({
       <div className="flex flex-wrap items-end justify-between gap-2">
         <div>
           <h3 className="font-display font-semibold">งานเงินสดในใบประกัน</h3>
-          <p className="text-sm text-muted">ราคาลูกค้าบวกรับเงิน ต้นทุนบวกรวมต้นทุน กำไรทั้งคันรวมกับเคลม</p>
+          <p className="text-sm text-muted">{showCost ? "ราคาลูกค้าบวกรับเงิน ต้นทุนบวกรวมต้นทุน กำไรทั้งคันรวมกับเคลม" : "ราคาลูกค้าบวกรับเงิน"}</p>
           <p className="mt-1 flex flex-wrap gap-3 text-xs">
             <span className="kind-key labor">ค่าแรง พื้นฟ้า</span>
             <span className="kind-key part">อะไหล่ พื้นเหลือง</span>
@@ -274,8 +283,8 @@ export function CashWork({
             <col />
             <col className="c-kind" />
             <col className="c-money" />
-            <col className="c-money" />
-            <col className="c-profit" />
+            {showCost ? <col className="c-money" /> : null}
+            {showCost ? <col className="c-profit" /> : null}
             <col className="c-act" />
           </colgroup>
           <thead>
@@ -284,8 +293,8 @@ export function CashWork({
               <th>รายการ</th>
               <th>ประเภท</th>
               <th>ราคาลูกค้า</th>
-              <th>อู่ซื้อ</th>
-              <th>กำไร</th>
+              {showCost ? <th>อู่ซื้อ</th> : null}
+              {showCost ? <th>กำไร</th> : null}
               <th />
             </tr>
           </thead>
@@ -308,8 +317,8 @@ export function CashWork({
                     </span>
                   </td>
                   <td>{moneyInput(line.approved, (amount) => patchLine(line.id, { approved: amount }))}</td>
-                  <td>{moneyInput(line.bought, (amount) => patchLine(line.id, { bought: amount }))}</td>
-                  <td className={cn("tabular font-semibold", rowProfit > 0 ? "text-ok" : rowProfit < 0 ? "text-danger" : "text-muted")}>{baht(rowProfit)}</td>
+                  {showCost ? <td>{moneyInput(line.bought, (amount) => patchLine(line.id, { bought: amount }))}</td> : null}
+                  {showCost ? <td className={cn("tabular font-semibold", rowProfit > 0 ? "text-ok" : rowProfit < 0 ? "text-danger" : "text-muted")}>{baht(rowProfit)}</td> : null}
                   <td>
                     <Button type="button" size="icon-sm" variant="ghost" aria-label="ลบรายการ" onClick={() => save(lines.filter((row) => row.id !== line.id))}>
                       <Trash2 className="size-4" />
@@ -325,8 +334,8 @@ export function CashWork({
               <td>รวม</td>
               <td />
               <td className="tabular">{baht(approved)}</td>
-              <td className="tabular">{baht(bought)}</td>
-              <td className={cn("tabular", profit > 0 ? "text-ok" : profit < 0 ? "text-danger" : "")}>{baht(profit)}</td>
+              {showCost ? <td className="tabular">{baht(bought)}</td> : null}
+              {showCost ? <td className={cn("tabular", profit > 0 ? "text-ok" : profit < 0 ? "text-danger" : "")}>{baht(profit)}</td> : null}
               <td />
             </tr>
           </tfoot>

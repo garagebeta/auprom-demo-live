@@ -31,7 +31,8 @@ export type Action =
   | "owner"
   | "stock"
   | "stock_read"
-  | "job_save";
+  | "job_save"
+  | "books";
 
 /** กลุ่มบทบาทต่อการกระทำ — ต้องตรงกับ r_* ใน migration */
 export const ROLE_GROUPS: Record<Action, readonly Role[]> = {
@@ -48,6 +49,8 @@ export const ROLE_GROUPS: Record<Action, readonly Role[]> = {
   stock_read: ["owner", "manager", "advisor", "viewer", "creator", "accountant", "qc_inspector"],
   // บันทึกทีละใบงาน (app_save_job): ทุกบทบาทยกเว้น viewer — ช่าง/ผู้รับเหมาเฉพาะใบที่มอบหมาย (DB ตรวจด้วย has_job_read)
   job_save: ["owner", "manager", "creator", "accountant", "advisor", "qc_inspector", "mechanic", "contractor"],
+  // สมุดบัญชี (/accounts): สรุปรายรับ-ต้นทุน-กำไรทั้งอู่ — เฉพาะเจ้าของ ผู้จัดการ และบัญชี
+  books: ["owner", "manager", "accountant"],
 };
 
 export const CREW_ROLES: readonly Role[] = ["mechanic", "contractor"];
@@ -308,6 +311,12 @@ export type AcctAccess = { read: boolean; issue: boolean; owner: boolean };
 export function acctAccess(dir: TenantDirectory | null, garageId: string | null | undefined): AcctAccess {
   if (!dir || !garageId) return { read: false, issue: false, owner: false };
   return { read: can(dir, garageId, null, "money_read"), issue: can(dir, garageId, null, "write"), owner: can(dir, garageId, null, "owner") };
+}
+
+/** สมุดบัญชีรายวัน: โหมดเดิมเห็นได้ ; โหมดหลายอู่เห็นเฉพาะเจ้าของ ผู้จัดการ และบัญชี */
+export function booksAccess(dir: TenantDirectory | null, garageId: string | null | undefined): boolean {
+  if (!dir || !garageId) return true;
+  return can(dir, garageId, null, "books");
 }
 
 type StockShop = { stockItems?: unknown[]; stockMoves?: unknown[] };

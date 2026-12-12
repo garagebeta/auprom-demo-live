@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { seesJobCost } from "../access.ts";
 import {
   assertCan,
   canWriteGarage,
@@ -17,6 +18,7 @@ import {
   redactStock,
   stockAccess,
   acctAccess,
+  booksAccess,
   storageFolderFor,
   withGarageMembership,
   can,
@@ -393,4 +395,21 @@ test("acctAccess: ช่าง/ผู้รับเหมา/ผู้ตรว
   }
   assert.deepEqual(acctAccess(null, GA), { read: false, issue: false, owner: false });
   assert.deepEqual(acctAccess(dirOf("owner"), null), { read: false, issue: false, owner: false });
+});
+
+test("booksAccess: สมุดบัญชีเห็นได้เฉพาะเจ้าของ ผู้จัดการ และบัญชี ; โหมดเดิมเห็นได้", () => {
+  for (const role of ["owner", "manager", "accountant"] as const) assert.equal(booksAccess(dirOf(role), GA), true, role);
+  for (const role of ["creator", "advisor", "viewer", "qc_inspector", "mechanic", "contractor"] as const) {
+    assert.equal(booksAccess(dirOf(role), GA), false, role);
+  }
+  assert.equal(booksAccess(null, GA), true);
+  assert.equal(booksAccess(dirOf("owner"), null), true);
+});
+
+test("seesJobCost: ต้นทุนบนใบงานใช้สิทธิ์สมุดบัญชีในโหมดหลายอู่ และโหมดเดิมเห็นได้", () => {
+  assert.equal(seesJobCost({ tenant: true, booksRead: true }), true);
+  assert.equal(seesJobCost({ tenant: true, booksRead: false }), false);
+  assert.equal(seesJobCost({ tenant: true }), false);
+  assert.equal(seesJobCost({ tenant: false, booksRead: false }), true);
+  assert.equal(seesJobCost({ tenant: false }), true);
 });
