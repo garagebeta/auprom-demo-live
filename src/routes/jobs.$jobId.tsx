@@ -8,7 +8,7 @@ import { EmcsImportCard } from "@/components/emcs-import";
 import { IntakePrintPrompt } from "@/components/intake-print-prompt";
 import { buildBill, invoiceReady, money2 } from "@/lib/print-docs";
 import { InvoiceReminderPopup } from "@/components/invoice-reminder";
-import { JobDocGroup } from "@/components/job-doc-group";
+import { JobPaperwork } from "@/components/job-paperwork";
 import { jobHasEmcs } from "@/lib/print-docs";
 import { Badge } from "@/components/ui/badge";
 import { DOC_FEATURES_ON } from "@/lib/doc-features";
@@ -22,8 +22,6 @@ import { ArriveDialog } from "@/components/arrive-dialog";
 import { DamageTable, damageAlbum } from "@/components/damage-fields";
 import { InsurerPicker } from "@/components/insurer-picker";
 import { MoneyPayEditor } from "@/components/money-pay";
-import { JobDocs } from "@/components/job-docs";
-import { JobAcctPanel } from "@/components/acct/job-acct-panel";
 import { JobQc } from "@/components/job-qc";
 import { PreQcEditor } from "@/components/pre-qc";
 import { Button } from "@/components/ui/button";
@@ -244,7 +242,16 @@ function JobDetailPage() {
           <JobByline job={job} shop={shop} />
         </div>
       </header>
-      <JobDocGroup job={job} />
+      <JobPaperwork
+        job={job}
+        onDocs={(docs, driveFolderId) =>
+          updateJob(job.id, {
+            docs,
+            driveFolderId: driveFolderId || job.driveFolderId,
+          })
+        }
+        onNote={(docsNote) => updateJob(job.id, { docsNote })}
+      />
       <IntakePrintPrompt jobId={job.id} />
       <InvoiceReminderPopup job={job} />
       <EmcsImportCard job={job} />
@@ -328,19 +335,6 @@ function JobDetailPage() {
           </div>
         ) : null}
       </Card>
-
-      <JobDocs
-        job={job}
-        onChange={(docs, driveFolderId) =>
-          updateJob(job.id, {
-            docs,
-            driveFolderId: driveFolderId || job.driveFolderId,
-          })
-        }
-        onNote={(docsNote) => updateJob(job.id, { docsNote })}
-      />
-
-      <JobAcctPanel job={job} />
 
       <Card className="grid gap-3 p-4">
         <AlbumManager

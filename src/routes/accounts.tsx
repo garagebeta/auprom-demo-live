@@ -31,6 +31,7 @@ type Focus =
   | { id: "money"; status: ReturnType<typeof jobMoneyPayStatus> };
 
 function AccountsPage() {
+  const access = useGarage((s) => s.access);
   const jobs = useGarage((s) => s.jobs);
   const customers = useGarage((s) => s.customers);
   const [q, setQ] = useState("");
@@ -70,6 +71,15 @@ function AccountsPage() {
             : focus.id === "car"
               ? `สถานะรถ · ${STATUS_LABEL[focus.status]}`
               : `การเงิน · ${moneyLabel(focus.status)}`;
+
+  if (access.tenant && access.booksRead !== true) {
+    return (
+      <div className="grid gap-2 rounded-2xl border border-border bg-surface p-6" data-testid="books-blocked">
+        <h1 className="font-display text-2xl font-semibold">ไม่มีสิทธิ์ใช้เมนูบัญชี</h1>
+        <p className="text-sm text-muted">สมุดบัญชีเห็นได้เฉพาะเจ้าของ ผู้จัดการ และบัญชี</p>
+      </div>
+    );
+  }
 
   return (
     <div className="grid gap-5">

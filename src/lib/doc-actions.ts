@@ -32,6 +32,18 @@ export function addExtraQuote(job: Job): Partial<Job> {
   return { extraQuotes: [...(job.extraQuotes ?? []), { id: createId(), title: n === 1 ? "ใบเสนอราคาเพิ่ม" : `ใบเสนอราคาเพิ่ม ${n}` }] };
 }
 
+export function renameExtraQuote(job: Job, id: string, title: string): Partial<Job> {
+  const next = title.trim();
+  if (!next) return {};
+  return { extraQuotes: (job.extraQuotes ?? []).map((row) => (row.id === id ? { ...row, title: next } : row)) };
+}
+
+export function renameExtraInvoice(job: Job, id: string, title: string): Partial<Job> {
+  const next = title.trim();
+  if (!next) return {};
+  return { extraInvoices: (job.extraInvoices ?? []).map((row) => (row.id === id ? { ...row, title: next } : row)) };
+}
+
 export function removeExtraQuote(job: Job, id: string): Partial<Job> {
   const quotes = { ...(job.quotes ?? {}) };
   delete quotes[id];

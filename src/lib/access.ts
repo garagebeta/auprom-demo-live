@@ -15,9 +15,11 @@ export type GarageAccess = {
   acctIssue?: boolean;
   /** ตั้งค่าภาษีของอู่ (เจ้าของ) */
   acctOwner?: boolean;
+  /** สมุดบัญชี (/accounts): เจ้าของ ผู้จัดการ บัญชี — โหมดเดิมเห็นได้ */
+  booksRead?: boolean;
 };
 
-export const LEGACY_ACCESS: GarageAccess = { tenant: false, garageId: null, stockRead: true, stockWrite: true };
+export const LEGACY_ACCESS: GarageAccess = { tenant: false, garageId: null, stockRead: true, stockWrite: true, booksRead: true };
 
 const ACCESS_KEY = "ouprom-access-v1";
 
@@ -36,6 +38,7 @@ export function readCachedAccess(): GarageAccess {
       acctRead: v.acctRead === true,
       acctIssue: v.acctIssue === true,
       acctOwner: v.acctOwner === true,
+      booksRead: v.tenant === true ? v.booksRead === true : true,
     };
   } catch {
     return LEGACY_ACCESS;
